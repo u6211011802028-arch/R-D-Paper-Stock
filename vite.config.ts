@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: '/R-D-Paper-Stock/',
     plugins: [
       react(),
       tailwindcss(),
@@ -48,3 +49,4 @@ export default defineConfig(() => {
     },
   };
 });
+
