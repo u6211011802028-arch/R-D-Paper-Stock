@@ -1,0 +1,6 @@
+{
+  "name": "R&D Paper Stock",
+  "description": "ระบบจัดการสต๊อกกระดาษ R&D บันทึกยอดประจำเดือน ดูประวัติย้อนหลัง กราฟเปรียบเทียบ แจ้งเตือนสต๊อกต่ำ และส่งออกไฟล์ CSV",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
