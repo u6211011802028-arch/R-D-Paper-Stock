@@ -33,6 +33,7 @@ import {
   writeAllMonthsToSheet,
   writeMonthToSheet,
 } from '../utils/googleSheets';
+import { isEmbeddedInIframe } from '../utils/googleAuth';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface GoogleSheetsViewProps {
@@ -454,17 +455,35 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
           </p>
 
           {authNotice && (
-            <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-left text-xs text-amber-900">
+            <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-left text-xs leading-relaxed text-amber-900">
               {authNotice}
             </div>
           )}
 
-          <div className="mt-6 flex justify-center">
+          {typeof window !== 'undefined' &&
+            window.location.hostname.endsWith('.github.io') && (
+              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-left text-xs leading-relaxed text-slate-700">
+                หมายเหตุ: หากล็อคอินจากโดเมน <span className="font-mono">{window.location.hostname}</span> ไม่ได้ กรุณาเพิ่มโดเมนนี้ใน Firebase Console → Authentication → Settings → Authorized domains
+              </div>
+            )}
+
+          <div className="mt-6 flex flex-col items-center gap-3">
             <GoogleSignInButton
               onClick={onSignIn}
               loading={isSigningIn}
               label="Sign in with Google"
             />
+            {isEmbeddedInIframe() && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F4C81] hover:underline"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>หากหน้าต่าง Preview บล็อกการล็อคอิน กดเปิดแอปในแท็บใหม่</span>
+              </a>
+            )}
           </div>
 
           <p className="mt-5 text-xs text-slate-500">

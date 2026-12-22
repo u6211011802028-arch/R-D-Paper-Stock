@@ -39,6 +39,7 @@ import {
 } from './types/stock';
 import {
   clearAccessToken,
+  formatGoogleAuthError,
   googleSignIn,
   initAuth,
   logoutGoogle,
@@ -130,9 +131,9 @@ export default function App() {
       notify(`เข้าสู่ระบบด้วย ${result.user.email || result.user.displayName} แล้ว`, 'success');
     } catch (err) {
       console.error('Google sign-in failed:', err);
-      setAuthNotice(
-        'ไม่สามารถเข้าสู่ระบบ Google ได้ กรุณาอนุญาตป๊อปอัป (Pop-up) แล้วลองอีกครั้ง'
-      );
+      const msg = formatGoogleAuthError(err);
+      setAuthNotice(msg);
+      notify(msg, 'error');
     } finally {
       setIsSigningIn(false);
     }
