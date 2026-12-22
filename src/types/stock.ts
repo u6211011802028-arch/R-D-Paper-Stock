@@ -1,6 +1,6 @@
 export type StockStatus = 'normal' | 'low' | 'out';
 
-export type ViewKey = 'overview' | 'entry' | 'history' | 'catalog';
+export type ViewKey = 'overview' | 'entry' | 'history' | 'catalog' | 'sheets';
 
 export interface CatalogItem {
   id: string;

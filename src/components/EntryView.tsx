@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  CloudUpload,
   Copy,
   Download,
   Eraser,
   FileText,
+  Loader2,
   Printer,
   Save,
   Search,
@@ -30,6 +32,11 @@ import {
   StockStatus,
 } from '../types/stock';
 import { exportMonthlySnapshotCsv, parseMonthlyStockCsv } from '../utils/csv';
+import {
+  SavedSheetsConfig,
+  SheetsApiError,
+  writeMonthToSheet,
+} from '../utils/googleSheets';
 import { PurchaseFormModal } from './PurchaseFormModal';
 import { StatusLabel } from './StatusLabel';
 
@@ -42,6 +49,11 @@ interface EntryViewProps {
   onDeleteSnapshot: (monthKey: string) => void;
   onRequestConfirm: (config: ConfirmModalConfig) => void;
   onNotify: (text: string, tone?: 'success' | 'info' | 'warning' | 'error') => void;
+  accessToken?: string | null;
+  sheetsConfig?: SavedSheetsConfig | null;
+  onUpdateSheetsConfig?: (config: SavedSheetsConfig | null) => void;
+  onAuthExpired?: () => void;
+  onOpenSheetsView?: () => void;
 }
 
 function buildDraftRows(
@@ -103,6 +115,11 @@ export const EntryView: React.FC<EntryViewProps> = ({
   onDeleteSnapshot,
   onRequestConfirm,
   onNotify,
+  accessToken,
+  sheetsConfig,
+  onUpdateSheetsConfig,
+  onAuthExpired,
+  onOpenSheetsView,
 }) => {
   const sortedMonthKeys = useMemo(() => getSortedMonthKeys(snapshots), [snapshots]);
   const existingSnapshot = snapshots[selectedMonthKey];
@@ -130,6 +147,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | StockStatus>('all');
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
+  const [isPushingSheet, setIsPushingSheet] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   // Sync draft when switching selectedMonthKey
@@ -334,6 +352,83 @@ export const EntryView: React.FC<EntryViewProps> = ({
     onNotify(`ส่งออกไฟล์ stock-rd-${selectedMonthKey}.csv แล้ว`, 'success');
   };
 
+  const handleSaveToGoogleSheets = () => {
+    if (!accessToken || !sheetsConfig) {
+      onOpenSheetsView?.();
+      return;
+    }
+
+    const tabTitle = sheetsConfig.selectedSheetTitle || selectedMonthKey;
+    const cleanRows: Record<string, MonthlyEntryRow> = {};
+    for (const item of editableCatalog) {
+      const row = draftRows[item.id];
+      cleanRows[item.id] = {
+        itemId: item.id,
+        remaining: row ? Math.max(0, Math.floor(Number(row.remaining) || 0)) : 0,
+        orderMore: row ? Math.max(0, Math.floor(Number(row.orderMore) || 0)) : 0,
+        note: (row?.note ?? '').trim(),
+      };
+    }
+
+    const snapshot: MonthlySnapshot = {
+      monthKey: selectedMonthKey,
+      asOfDate: asOfDate || defaultAsOfDate(selectedMonthKey),
+      updatedAt: new Date().toISOString(),
+      rows: cleanRows,
+    };
+
+    onRequestConfirm({
+      open: true,
+      title: `บันทึกเดือน ${formatThaiMonth(selectedMonthKey, 'full')} เข้า Google Sheets?`,
+      description: `ข้อมูลในแท็บ "${tabTitle}" ของไฟล์ "${sheetsConfig.spreadsheetTitle}" จะถูกอัปเดตให้ตรงกับยอดปัจจุบันในตารางนี้`,
+      details: [
+        `ไฟล์: ${sheetsConfig.spreadsheetTitle}`,
+        `แท็บปลายทาง: ${tabTitle}`,
+        `ข้อมูล ณ วันที่: ${formatThaiDate(snapshot.asOfDate)}`,
+        `คงเหลือรวม ${summary.remaining} · สั่งเพิ่มรวม ${summary.orderMore} · รวม ${summary.total}`,
+      ],
+      confirmLabel: 'ยืนยันบันทึกเข้า Google Sheets',
+      onConfirm: async () => {
+        setIsPushingSheet(true);
+        try {
+          const updatedMeta = await writeMonthToSheet(
+            sheetsConfig.spreadsheetId,
+            tabTitle,
+            snapshot,
+            catalog,
+            accessToken
+          );
+          onSaveSnapshot(snapshot);
+          setIsDirty(false);
+          onUpdateSheetsConfig?.({
+            ...sheetsConfig,
+            spreadsheetTitle: updatedMeta.title,
+            selectedSheetTitle: tabTitle,
+            lastSyncedAt: new Date().toISOString(),
+          });
+          onNotify(
+            `บันทึกข้อมูลลง Google Sheets (แท็บ "${tabTitle}") เรียบร้อยแล้ว`,
+            'success'
+          );
+        } catch (err) {
+          if (err instanceof SheetsApiError && err.status === 401) {
+            onAuthExpired?.();
+            onNotify('เซสชัน Google หมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง', 'warning');
+          } else {
+            onNotify(
+              err instanceof Error
+                ? err.message
+                : 'ไม่สามารถบันทึกข้อมูลลง Google Sheets ได้',
+              'error'
+            );
+          }
+        } finally {
+          setIsPushingSheet(false);
+        }
+      },
+    });
+  };
+
   const handleCsvFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -465,6 +560,19 @@ export const EntryView: React.FC<EntryViewProps> = ({
           >
             <Printer className="h-4 w-4 text-slate-500" />
             <span>พิมพ์</span>
+          </button>
+          <button
+            type="button"
+            disabled={isPushingSheet}
+            onClick={handleSaveToGoogleSheets}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {isPushingSheet ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <CloudUpload className="h-4 w-4" />
+            )}
+            <span>{accessToken && sheetsConfig ? 'บันทึกเข้า Sheets' : 'เชื่อมต่อ Sheets'}</span>
           </button>
           <button
             type="button"

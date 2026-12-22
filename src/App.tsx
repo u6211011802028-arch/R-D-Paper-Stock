@@ -4,9 +4,11 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   BarChart3,
   ClipboardEdit,
+  FileSpreadsheet,
   History,
   Layers,
   Menu,
@@ -16,8 +18,11 @@ import {
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { CatalogView } from './components/CatalogView';
 import { EntryView } from './components/EntryView';
+import { GoogleSheetsView } from './components/GoogleSheetsView';
 import { HistoryView } from './components/HistoryView';
+import { OfflineBanner } from './components/OfflineBanner';
 import { OverviewView } from './components/OverviewView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   createInitialAppData,
   formatThaiMonth,
@@ -32,6 +37,17 @@ import {
   ToastMessage,
   ViewKey,
 } from './types/stock';
+import {
+  clearAccessToken,
+  googleSignIn,
+  initAuth,
+  logoutGoogle,
+} from './utils/googleAuth';
+import {
+  loadSheetsConfig,
+  SavedSheetsConfig,
+  saveSheetsConfig,
+} from './utils/googleSheets';
 import { loadAppData, saveAppData } from './utils/storage';
 
 const NAV_ITEMS: Array<{ key: ViewKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -39,6 +55,7 @@ const NAV_ITEMS: Array<{ key: ViewKey; label: string; icon: React.ComponentType<
   { key: 'entry', label: 'กรอกสต๊อกประจำเดือน', icon: ClipboardEdit },
   { key: 'history', label: 'ประวัติย้อนหลัง', icon: History },
   { key: 'catalog', label: 'จัดการรายการกระดาษ', icon: Layers },
+  { key: 'sheets', label: 'Google Sheets', icon: FileSpreadsheet },
 ];
 
 export default function App() {
@@ -56,10 +73,41 @@ export default function App() {
   );
   const [historyMonthKey, setHistoryMonthKey] = useState<string>(() => latestMonthKey);
 
+  // Google Workspace Auth state (access token cached strictly in memory)
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [sheetsConfig, setSheetsConfig] = useState<SavedSheetsConfig | null>(() =>
+    loadSheetsConfig()
+  );
+
   // Persist every data mutation to localStorage
   useEffect(() => {
     saveAppData(data);
   }, [data]);
+
+  const handleUpdateSheetsConfig = useCallback((config: SavedSheetsConfig | null) => {
+    setSheetsConfig(config);
+    saveSheetsConfig(config);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (signedInUser, token) => {
+        setAuthUser(signedInUser);
+        setAccessToken(token);
+        setIsCheckingAuth(false);
+      },
+      () => {
+        setAuthUser(null);
+        setAccessToken(null);
+        setIsCheckingAuth(false);
+      }
+    );
+    return unsubscribe;
+  }, []);
 
   const notify = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'info') => {
@@ -71,6 +119,38 @@ export default function App() {
     },
     []
   );
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const result = await googleSignIn();
+      setAuthUser(result.user);
+      setAccessToken(result.accessToken);
+      notify(`เข้าสู่ระบบด้วย ${result.user.email || result.user.displayName} แล้ว`, 'success');
+    } catch (err) {
+      console.error('Google sign-in failed:', err);
+      setAuthNotice(
+        'ไม่สามารถเข้าสู่ระบบ Google ได้ กรุณาอนุญาตป๊อปอัป (Pop-up) แล้วลองอีกครั้ง'
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  }, [notify]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    await logoutGoogle();
+    setAuthUser(null);
+    setAccessToken(null);
+    setAuthNotice(null);
+    notify('ออกจากระบบ Google แล้ว', 'info');
+  }, [notify]);
+
+  const handleAuthExpired = useCallback(() => {
+    clearAccessToken();
+    setAccessToken(null);
+    setAuthNotice('เซสชัน Google หมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง');
+  }, []);
 
   const handleSaveSnapshot = useCallback(
     (snapshot: MonthlySnapshot, newCatalogItems?: CatalogItem[]) => {
@@ -218,15 +298,18 @@ export default function App() {
           })}
         </nav>
 
-        <div className="border-t border-slate-100 px-6 py-4 text-xs text-slate-500">
-          <p className="font-medium text-slate-700">ข้อมูลเก็บไว้ในเครื่องนี้</p>
-          <p className="mt-1 tabular-nums">
-            {activeSkuCount} รายการ
-            <span className="mx-1.5 text-slate-300" aria-hidden="true">
-              ·
-            </span>
-            {sortedMonthKeys.length} เดือน
-          </p>
+        <div className="space-y-3 border-t border-slate-100 px-4 py-4 text-xs text-slate-500">
+          <PWAInstallButton />
+          <div className="px-2">
+            <p className="font-medium text-slate-700">ข้อมูลเก็บไว้ในเครื่องนี้</p>
+            <p className="mt-1 tabular-nums">
+              {activeSkuCount} รายการ
+              <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                ·
+              </span>
+              {sortedMonthKeys.length} เดือน
+            </p>
+          </div>
         </div>
       </aside>
 
@@ -277,6 +360,9 @@ export default function App() {
                 );
               })}
             </nav>
+            <div className="border-t border-slate-100 p-3">
+              <PWAInstallButton />
+            </div>
           </aside>
         </div>
       )}
@@ -350,6 +436,11 @@ export default function App() {
               onDeleteSnapshot={handleDeleteSnapshot}
               onRequestConfirm={setConfirmConfig}
               onNotify={notify}
+              accessToken={accessToken}
+              sheetsConfig={sheetsConfig}
+              onUpdateSheetsConfig={handleUpdateSheetsConfig}
+              onAuthExpired={handleAuthExpired}
+              onOpenSheetsView={() => navigateTo('sheets')}
             />
           )}
 
@@ -382,11 +473,34 @@ export default function App() {
               onNotify={notify}
             />
           )}
+
+          {activeView === 'sheets' && (
+            <GoogleSheetsView
+              user={authUser}
+              accessToken={accessToken}
+              isCheckingAuth={isCheckingAuth}
+              isSigningIn={isSigningIn}
+              authNotice={authNotice}
+              onSignIn={handleGoogleSignIn}
+              onSignOut={handleGoogleSignOut}
+              onAuthExpired={handleAuthExpired}
+              sheetsConfig={sheetsConfig}
+              onUpdateSheetsConfig={handleUpdateSheetsConfig}
+              catalog={data.catalog}
+              snapshots={data.snapshots}
+              onSaveSnapshot={handleSaveSnapshot}
+              onRequestConfirm={setConfirmConfig}
+              onNotify={notify}
+            />
+          )}
         </main>
       </div>
 
       {/* Confirmation Dialog */}
       <ConfirmDialog config={confirmConfig} onClose={() => setConfirmConfig(null)} />
+
+      {/* Offline Connectivity Indicator */}
+      <OfflineBanner />
 
       {/* Toast Notifications */}
       <div
