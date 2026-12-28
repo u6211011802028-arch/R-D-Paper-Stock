@@ -9,6 +9,7 @@ import {
   PDFString,
   StandardFonts,
 } from 'pdf-lib';
+import { formatDateDmy } from '../data/initialData';
 import { CatalogItem, MonthlyEntryRow } from '../types/stock';
 
 export interface PurchaseFormRow {
@@ -1305,7 +1306,7 @@ export async function downloadPurchaseFormPdf(payload: PurchaseFormPayload): Pro
   const safeBytes = new Uint8Array(pdfBytes);
   const blob = new Blob([safeBytes], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
-  const filename = `แบบฟอร์มขออนุมัติซื้อของใช้สำนักงาน-${payload.stockAsOfDateIso || payload.monthKey}.pdf`;
+  const filename = `แบบฟอร์มขออนุมัติซื้อของใช้สำนักงาน-${formatDateDmy(payload.stockAsOfDateIso || payload.monthKey)}.pdf`;
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -1319,7 +1320,7 @@ export async function downloadPurchaseFormPdf(payload: PurchaseFormPayload): Pro
 export async function downloadPurchaseFormPng(payload: PurchaseFormPayload): Promise<string> {
   const canvases = await renderPurchaseFormCanvases(payload);
   const first = canvases[0];
-  const filename = `แบบฟอร์มขออนุมัติซื้อของใช้สำนักงาน-${payload.stockAsOfDateIso || payload.monthKey}.png`;
+  const filename = `แบบฟอร์มขออนุมัติซื้อของใช้สำนักงาน-${formatDateDmy(payload.stockAsOfDateIso || payload.monthKey)}.png`;
   const link = document.createElement('a');
   link.download = filename;
   link.href = first.toDataURL('image/png');

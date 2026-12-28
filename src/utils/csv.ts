@@ -1,4 +1,10 @@
-import { generateItemId, groupCatalogByCategory, sortCatalogItems } from '../data/initialData';
+import {
+  formatDateDmy,
+  generateItemId,
+  groupCatalogByCategory,
+  parseDateToIso,
+  sortCatalogItems,
+} from '../data/initialData';
 import { CatalogItem, MonthlyEntryRow, MonthlySnapshot } from '../types/stock';
 
 function escapeCsvCell(value: string | number): string {
@@ -60,9 +66,10 @@ export function exportMonthlySnapshotCsv(snapshot: MonthlySnapshot, catalog: Cat
       .join(',')
   );
   lines.push(['', '', '', '', ''].join(','));
-  lines.push(['ข้อมูล ณ วันที่', snapshot.asOfDate, '', '', ''].map(escapeCsvCell).join(','));
+  const dateLabel = formatDateDmy(snapshot.asOfDate) || snapshot.monthKey;
+  lines.push(['ข้อมูล ณ วันที่', dateLabel, '', '', ''].map(escapeCsvCell).join(','));
 
-  triggerCsvDownload(`stock-rd-${snapshot.asOfDate || snapshot.monthKey}.csv`, lines);
+  triggerCsvDownload(`stock-rd-${dateLabel}.csv`, lines);
 }
 
 /**
@@ -101,8 +108,8 @@ export function exportAllMonthsCsv(
       const ord = row ? Math.max(0, Number(row.orderMore) || 0) : 0;
       lines.push(
         [
-          monthKey,
-          snap.asOfDate,
+          snap.monthKey || monthKey.slice(0, 7),
+          formatDateDmy(snap.asOfDate),
           item.category,
           item.skuCode,
           item.description,
@@ -221,11 +228,11 @@ export function parseMonthlyStockCsv(
       continue;
     }
 
-    // Snapshot date row
+    // Snapshot date row (supports YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, CE or BE)
     if (col0.includes('ข้อมูล ณ วันที่')) {
-      const dateMatch = col1.match(/^\d{4}-\d{2}-\d{2}$/);
-      if (dateMatch) {
-        asOfDate = dateMatch[0];
+      const parsedDate = parseDateToIso(col1);
+      if (parsedDate) {
+        asOfDate = parsedDate;
       }
       continue;
     }

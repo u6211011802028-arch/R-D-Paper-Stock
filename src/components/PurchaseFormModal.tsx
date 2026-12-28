@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Image as ImageIcon, Loader2, Trash2, Upload, X } from 'lucide-react';
+import { getTodayIsoDate } from '../data/initialData';
 import { CatalogItem, MonthlyEntryRow } from '../types/stock';
+import { DateInputDmy } from './DateInputDmy';
 import {
   buildPurchaseFormRows,
   downloadPurchaseFormPdf,
@@ -39,7 +41,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   const [settings, setSettings] = useState<PurchaseFormSettings>(() =>
     loadPurchaseFormSettings()
   );
-  const [requestDateIso, setRequestDateIso] = useState<string>(asOfDate);
+  const [requestDateIso, setRequestDateIso] = useState<string>(() => getTodayIsoDate());
   const [stockAsOfDateIso, setStockAsOfDateIso] = useState<string>(asOfDate);
   const [approverDateIso, setApproverDateIso] = useState<string>('');
   const [onlyOrdered, setOnlyOrdered] = useState<boolean>(true);
@@ -53,7 +55,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   // Sync dates and clear transient overrides when opening modal for a specific month
   useEffect(() => {
     if (!open) return;
-    setRequestDateIso(asOfDate);
+    setRequestDateIso(getTodayIsoDate());
     setStockAsOfDateIso(asOfDate);
     setApproverDateIso('');
     setRowOverrides({});
@@ -292,20 +294,22 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <label className="block text-xs font-medium text-slate-700">
                 <span className="mb-1 block">วัน/เดือน/ปี (ขอซื้อ)</span>
-                <input
-                  type="date"
+                <DateInputDmy
+                  compact
+                  ariaLabel="วัน/เดือน/ปี ขอซื้อ"
                   value={requestDateIso}
-                  onChange={(e) => setRequestDateIso(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-[#0F4C81] focus:outline-none"
+                  onChange={setRequestDateIso}
+                  className="w-full"
                 />
               </label>
               <label className="block text-xs font-medium text-slate-700">
                 <span className="mb-1 block">คงเหลือ ณ วันที่</span>
-                <input
-                  type="date"
+                <DateInputDmy
+                  compact
+                  ariaLabel="คงเหลือ ณ วันที่"
                   value={stockAsOfDateIso}
-                  onChange={(e) => setStockAsOfDateIso(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-[#0F4C81] focus:outline-none"
+                  onChange={setStockAsOfDateIso}
+                  className="w-full"
                 />
               </label>
             </div>
@@ -378,11 +382,13 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                 </label>
                 <label className="block text-xs font-medium text-slate-700">
                   <span className="mb-1 block">วันที่อนุมัติ</span>
-                  <input
-                    type="date"
+                  <DateInputDmy
+                    compact
+                    allowEmpty
+                    ariaLabel="วันที่อนุมัติ"
                     value={approverDateIso}
-                    onChange={(e) => setApproverDateIso(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-[#0F4C81] focus:outline-none"
+                    onChange={setApproverDateIso}
+                    className="w-full"
                   />
                 </label>
               </div>

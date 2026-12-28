@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { ArrowRight, FileText, PlusCircle } from 'lucide-react';
 import {
+  formatDateDmy,
   formatThaiDate,
   formatThaiDateShort,
   getSnapshotTotals,
@@ -577,7 +578,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     <td className="px-5 py-2 font-medium text-slate-900">
                       {formatThaiDate(displayDate)}{' '}
                       <span className="font-mono text-xs font-normal text-slate-400">
-                        ({displayDate})
+                        ({formatDateDmy(displayDate)})
                       </span>
                     </td>
                     <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-900">

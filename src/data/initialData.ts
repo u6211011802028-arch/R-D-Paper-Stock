@@ -308,6 +308,47 @@ export function formatThaiDateShort(dateStr: string): string {
   return `${day} ${THAI_MONTHS_SHORT[monthIdx]} ${String(year + 543).slice(-2)}`;
 }
 
+/**
+ * Formats canonical YYYY-MM-DD as DD-MM-YYYY for display across the app.
+ */
+export function formatDateDmy(dateStr: string): string {
+  if (!dateStr) return '';
+  const match = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return dateStr;
+  const [, y, m, d] = match;
+  return `${d}-${m}-${y}`;
+}
+
+/**
+ * Parses YYYY-MM-DD, DD-MM-YYYY, or DD/MM/YYYY (CE or BE > 2400) to canonical YYYY-MM-DD.
+ */
+export function parseDateToIso(input: string): string | null {
+  const trimmed = input.trim();
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoMatch) {
+    let y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (y > 2400) y -= 543;
+    if (y >= 1900 && y <= 2200 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  const dmyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmyMatch) {
+    const d = Number(dmyMatch[1]);
+    const m = Number(dmyMatch[2]);
+    let y = Number(dmyMatch[3]);
+    if (y > 2400) y -= 543;
+    if (y >= 1900 && y <= 2200 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  return null;
+}
+
 export function getSnapshotTotals(
   snapshot: MonthlySnapshot | undefined,
   catalog: CatalogItem[],

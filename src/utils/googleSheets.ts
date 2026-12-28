@@ -1,4 +1,4 @@
-import { groupCatalogByCategory, sortCatalogItems } from '../data/initialData';
+import { formatDateDmy, groupCatalogByCategory, sortCatalogItems } from '../data/initialData';
 import { CatalogItem, MonthlySnapshot } from '../types/stock';
 import { CsvImportResult, parseMonthlyStockCsv } from './csv';
 
@@ -206,7 +206,7 @@ export function buildMonthlySheetValues(
   }
 
   values.push(['', '', '', '', '']);
-  values.push(['ข้อมูล ณ วันที่', snapshot.asOfDate, '', '', '']);
+  values.push(['ข้อมูล ณ วันที่', formatDateDmy(snapshot.asOfDate), '', '', '']);
 
   return values;
 }
@@ -250,7 +250,7 @@ export function buildAllMonthsSheetValues(
       const rowNum = values.length + 1;
       values.push([
         snap.monthKey || dateKey.slice(0, 7),
-        snap.asOfDate || dateKey,
+        formatDateDmy(snap.asOfDate || dateKey),
         item.category,
         item.skuCode,
         item.description,

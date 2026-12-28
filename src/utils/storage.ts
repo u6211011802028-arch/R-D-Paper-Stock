@@ -1,4 +1,4 @@
-import { createInitialAppData } from '../data/initialData';
+import { createInitialAppData, formatDateDmy, getTodayIsoDate } from '../data/initialData';
 import { AppDataState, MonthlySnapshot } from '../types/stock';
 
 const STORAGE_KEY = 'rd_paper_stock_app_v1';
@@ -74,9 +74,9 @@ export function downloadJsonBackup(data: AppDataState): void {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayIsoDate();
   a.href = url;
-  a.download = `rd-paper-stock-backup-${today}.json`;
+  a.download = `rd-paper-stock-backup-${formatDateDmy(today)}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

@@ -10,6 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  formatDateDmy,
   formatThaiDate,
   getSnapshotTotals,
   getSortedMonthKeys,
@@ -151,7 +152,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     onRequestConfirm({
       open: true,
       title: `นำเข้าข้อมูลจากไฟล์ ${file.name}?`,
-      description: `บันทึกเป็นประวัติวันที่ ${formatThaiDate(parsed.asOfDate)} (${parsed.asOfDate})`,
+      description: `บันทึกเป็นประวัติวันที่ ${formatThaiDate(parsed.asOfDate)} (${formatDateDmy(parsed.asOfDate)})`,
       details: [
         `ข้อมูล ณ วันที่: ${formatThaiDate(parsed.asOfDate)}`,
         `จับคู่รายการเดิมได้ ${parsed.matchedCount} รายการ`,
@@ -227,7 +228,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </h1>
         <p className="mt-1 text-sm text-slate-700">
           {mode === 'single' && activeSnapshot
-            ? `ข้อมูล ณ วันที่ ${formatThaiDate(activeSnapshot.asOfDate)} (${activeSnapshot.asOfDate})`
+            ? `ข้อมูล ณ วันที่ ${formatThaiDate(activeSnapshot.asOfDate)} (${formatDateDmy(activeSnapshot.asOfDate)})`
             : `เปรียบเทียบ ${formatThaiDate(compareBaseKey)} เทียบกับ ${formatThaiDate(compareTargetKey)}`}
         </p>
       </div>
@@ -314,7 +315,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 >
                   {formatThaiDate(displayDate)}
                 </span>
-                <span className="font-mono text-[10px] text-slate-400">{displayDate}</span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {formatDateDmy(displayDate)}
+                </span>
               </div>
               <div className="mt-1 font-mono text-xs tabular-nums text-slate-600">
                 รวม {totals.total}
@@ -378,11 +381,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 onChange={(e) => setCompareBaseKey(e.target.value)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-[#0F4C81] focus:outline-none"
               >
-                {sortedAsc.map((k) => (
-                  <option key={k} value={k}>
-                    {formatThaiDate(snapshots[k]?.asOfDate || k)} ({k})
-                  </option>
-                ))}
+                {sortedAsc.map((k) => {
+                  const d = snapshots[k]?.asOfDate || k;
+                  return (
+                    <option key={k} value={k}>
+                      {formatThaiDate(d)} ({formatDateDmy(d)})
+                    </option>
+                  );
+                })}
               </select>
               <span>เทียบกับ</span>
               <select
@@ -391,11 +397,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 onChange={(e) => setCompareTargetKey(e.target.value)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-[#0F4C81] focus:outline-none"
               >
-                {sortedAsc.map((k) => (
-                  <option key={k} value={k}>
-                    {formatThaiDate(snapshots[k]?.asOfDate || k)} ({k})
-                  </option>
-                ))}
+                {sortedAsc.map((k) => {
+                  const d = snapshots[k]?.asOfDate || k;
+                  return (
+                    <option key={k} value={k}>
+                      {formatThaiDate(d)} ({formatDateDmy(d)})
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}
@@ -415,7 +424,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               type="button"
               onClick={() => {
                 exportMonthlySnapshotCsv(activeSnapshot, catalog);
-                onNotify(`ส่งออกไฟล์ stock-rd-${activeSnapshot.asOfDate}.csv แล้ว`, 'success');
+                onNotify(
+                  `ส่งออกไฟล์ stock-rd-${formatDateDmy(activeSnapshot.asOfDate)}.csv แล้ว`,
+                  'success'
+                );
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
             >

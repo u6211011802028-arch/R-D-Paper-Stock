@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  formatDateDmy,
   formatThaiDate,
   getNextDateKey,
   getPreviousDateKey,
@@ -37,6 +38,7 @@ import {
   SheetsApiError,
   writeMonthToSheet,
 } from '../utils/googleSheets';
+import { DateInputDmy } from './DateInputDmy';
 import { PurchaseFormModal } from './PurchaseFormModal';
 import { StatusLabel } from './StatusLabel';
 
@@ -361,7 +363,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
       rows: draftRows,
     };
     exportMonthlySnapshotCsv(tempSnapshot, catalog);
-    onNotify(`ส่งออกไฟล์ stock-rd-${saveDate}.csv แล้ว`, 'success');
+    onNotify(`ส่งออกไฟล์ stock-rd-${formatDateDmy(saveDate)}.csv แล้ว`, 'success');
   };
 
   const handleSaveToGoogleSheets = () => {
@@ -371,7 +373,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
     }
 
     const saveDate = asOfDate || selectedDateKey;
-    const tabTitle = sheetsConfig.selectedSheetTitle || saveDate;
+    const tabTitle = sheetsConfig.selectedSheetTitle || formatDateDmy(saveDate);
     const cleanRows: Record<string, MonthlyEntryRow> = {};
     for (const item of editableCatalog) {
       const row = draftRows[item.id];
@@ -460,7 +462,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
     onRequestConfirm({
       open: true,
       title: `นำเข้าข้อมูลจากไฟล์ ${file.name}?`,
-      description: `ระบบพบรายการสต๊อกวันที่ ${formatThaiDate(parsed.asOfDate)} (${parsed.asOfDate})`,
+      description: `ระบบพบรายการสต๊อกวันที่ ${formatThaiDate(parsed.asOfDate)} (${formatDateDmy(parsed.asOfDate)})`,
       details: [
         `ข้อมูล ณ วันที่: ${formatThaiDate(parsed.asOfDate)}`,
         `จับคู่รายการเดิมได้ ${parsed.matchedCount} รายการ`,
@@ -493,7 +495,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
       <div className="print-only mb-4 border-b border-slate-300 pb-3">
         <h1 className="text-xl font-bold text-slate-900">สต๊อกกระดาษ R&amp;D</h1>
         <p className="mt-1 text-sm text-slate-700">
-          ข้อมูล ณ วันที่ {formatThaiDate(asOfDate)} ({asOfDate})
+          ข้อมูล ณ วันที่ {formatThaiDate(asOfDate)} ({formatDateDmy(asOfDate)})
         </p>
       </div>
 
@@ -612,16 +614,14 @@ export const EntryView: React.FC<EntryViewProps> = ({
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <input
-              type="date"
-              aria-label="เลือกวันที่ที่ต้องการบันทึก"
+            <DateInputDmy
+              ariaLabel="เลือกวันที่ที่ต้องการบันทึก"
               value={asOfDate}
-              onChange={(e) => {
-                if (e.target.value) {
-                  handleDateSwitch(e.target.value);
+              onChange={(next) => {
+                if (next) {
+                  handleDateSwitch(next);
                 }
               }}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-sm text-slate-900 focus:border-[#0F4C81] focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/15"
             />
             <button
               type="button"

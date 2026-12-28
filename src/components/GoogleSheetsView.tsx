@@ -15,6 +15,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import {
+  formatDateDmy,
   formatThaiDate,
   getSortedMonthKeys,
   getTodayIsoDate,
@@ -199,7 +200,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
       details: [
         `ชื่อไฟล์: ${title}`,
         latestSnap
-          ? `แท็บ “สต๊อกล่าสุด”: ${formatThaiDate(latestSnap.asOfDate)} (${latestSnap.asOfDate})`
+          ? `แท็บ “สต๊อกล่าสุด”: ${formatThaiDate(latestSnap.asOfDate)} (${formatDateDmy(latestSnap.asOfDate)})`
           : 'แท็บ “สต๊อกล่าสุด”: ยังไม่มีข้อมูล',
         `แท็บ “ประวัติรายเดือน”: ${sortedMonthKeys.length} วันที่`,
       ],
@@ -263,9 +264,10 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
     }
 
     const snapDateKey = snap.asOfDate || selectedMonthKey;
+    const snapDateDmy = formatDateDmy(snapDateKey);
     const tabTitle =
       targetMode === 'monthTab'
-        ? snapDateKey
+        ? snapDateDmy
         : sheetsConfig.selectedSheetTitle || metadata?.sheets[0]?.title || '';
     if (!tabTitle) {
       onNotify('กรุณาเลือกแท็บในไฟล์ Google Sheets ก่อน', 'warning');
@@ -396,7 +398,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
       onRequestConfirm({
         open: true,
         title: `นำเข้าข้อมูลจากแท็บ "${tabTitle}"?`,
-        description: `พบข้อมูลสต๊อกวันที่ ${formatThaiDate(parsed.asOfDate)} (${parsed.asOfDate}) ใน Google Sheets`,
+        description: `พบข้อมูลสต๊อกวันที่ ${formatThaiDate(parsed.asOfDate)} (${formatDateDmy(parsed.asOfDate)}) ใน Google Sheets`,
         details: [
           `ไฟล์: ${sheetsConfig.spreadsheetTitle}`,
           `ข้อมูล ณ วันที่: ${formatThaiDate(parsed.asOfDate)}`,
@@ -806,7 +808,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
                     const displayDate = snapshots[dk]?.asOfDate || dk;
                     return (
                       <option key={dk} value={dk}>
-                        {formatThaiDate(displayDate)} ({displayDate})
+                        {formatThaiDate(displayDate)} ({formatDateDmy(displayDate)})
                       </option>
                     );
                   })
@@ -840,8 +842,8 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               <span>
                 บันทึกแยกแท็บ{' '}
                 {selectedMonthKey
-                  ? snapshots[selectedMonthKey]?.asOfDate || selectedMonthKey
-                  : 'YYYY-MM-DD'}
+                  ? formatDateDmy(snapshots[selectedMonthKey]?.asOfDate || selectedMonthKey)
+                  : 'DD-MM-YYYY'}
               </span>
             </button>
 
