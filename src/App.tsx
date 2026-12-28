@@ -25,9 +25,9 @@ import { OverviewView } from './components/OverviewView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   createInitialAppData,
-  formatThaiMonth,
-  getNextMonthKey,
+  formatThaiDate,
   getSortedMonthKeys,
+  getTodayIsoDate,
 } from './data/initialData';
 import {
   AppDataState,
@@ -41,6 +41,7 @@ import {
   clearAccessToken,
   formatGoogleAuthError,
   googleSignIn,
+  googleSignInRedirect,
   initAuth,
   logoutGoogle,
 } from './utils/googleAuth';
@@ -53,7 +54,7 @@ import { loadAppData, saveAppData } from './utils/storage';
 
 const NAV_ITEMS: Array<{ key: ViewKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { key: 'overview', label: 'ภาพรวมและกราฟ', icon: BarChart3 },
-  { key: 'entry', label: 'กรอกสต๊อกประจำเดือน', icon: ClipboardEdit },
+  { key: 'entry', label: 'กรอกสต๊อกตามวันที่', icon: ClipboardEdit },
   { key: 'history', label: 'ประวัติย้อนหลัง', icon: History },
   { key: 'catalog', label: 'จัดการรายการกระดาษ', icon: Layers },
   { key: 'sheets', label: 'Google Sheets', icon: FileSpreadsheet },
@@ -67,11 +68,9 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const sortedMonthKeys = useMemo(() => getSortedMonthKeys(data.snapshots), [data.snapshots]);
-  const latestMonthKey = sortedMonthKeys[sortedMonthKeys.length - 1] ?? new Date().toISOString().slice(0, 7);
+  const latestMonthKey = sortedMonthKeys[sortedMonthKeys.length - 1] ?? getTodayIsoDate();
 
-  const [entryMonthKey, setEntryMonthKey] = useState<string>(() =>
-    getNextMonthKey(latestMonthKey)
-  );
+  const [entryMonthKey, setEntryMonthKey] = useState<string>(() => getTodayIsoDate());
   const [historyMonthKey, setHistoryMonthKey] = useState<string>(() => latestMonthKey);
 
   // Google Workspace Auth state (access token cached strictly in memory)
@@ -94,22 +93,6 @@ export default function App() {
     saveSheetsConfig(config);
   }, []);
 
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (signedInUser, token) => {
-        setAuthUser(signedInUser);
-        setAccessToken(token);
-        setIsCheckingAuth(false);
-      },
-      () => {
-        setAuthUser(null);
-        setAccessToken(null);
-        setIsCheckingAuth(false);
-      }
-    );
-    return unsubscribe;
-  }, []);
-
   const notify = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'info') => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -120,6 +103,37 @@ export default function App() {
     },
     []
   );
+
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (signedInUser, token, fromRedirect) => {
+        setAuthUser(signedInUser);
+        setAccessToken(token);
+        setAuthNotice(null);
+        setIsCheckingAuth(false);
+        if (fromRedirect) {
+          setActiveView('sheets');
+          notify(
+            `เข้าสู่ระบบด้วย ${signedInUser.email || signedInUser.displayName} แล้ว`,
+            'success'
+          );
+        }
+      },
+      () => {
+        setAuthUser(null);
+        setAccessToken(null);
+        setIsCheckingAuth(false);
+      },
+      (err) => {
+        const msg = formatGoogleAuthError(err);
+        setAuthNotice(msg);
+        setActiveView('sheets');
+        setIsCheckingAuth(false);
+        notify(msg, 'error');
+      }
+    );
+    return unsubscribe;
+  }, [notify]);
 
   const handleGoogleSignIn = useCallback(async () => {
     setIsSigningIn(true);
@@ -135,6 +149,20 @@ export default function App() {
       setAuthNotice(msg);
       notify(msg, 'error');
     } finally {
+      setIsSigningIn(false);
+    }
+  }, [notify]);
+
+  const handleGoogleSignInRedirect = useCallback(async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      await googleSignInRedirect();
+    } catch (err) {
+      console.error('Google redirect sign-in failed:', err);
+      const msg = formatGoogleAuthError(err);
+      setAuthNotice(msg);
+      notify(msg, 'error');
       setIsSigningIn(false);
     }
   }, [notify]);
@@ -155,6 +183,12 @@ export default function App() {
 
   const handleSaveSnapshot = useCallback(
     (snapshot: MonthlySnapshot, newCatalogItems?: CatalogItem[]) => {
+      const saveKey = snapshot.asOfDate || snapshot.monthKey;
+      const normalizedSnapshot: MonthlySnapshot = {
+        ...snapshot,
+        asOfDate: saveKey,
+        monthKey: saveKey.slice(0, 7),
+      };
       setData((prev) => ({
         ...prev,
         catalog:
@@ -163,23 +197,23 @@ export default function App() {
             : prev.catalog,
         snapshots: {
           ...prev.snapshots,
-          [snapshot.monthKey]: snapshot,
+          [saveKey]: normalizedSnapshot,
         },
       }));
-      setHistoryMonthKey(snapshot.monthKey);
-      notify(`บันทึกสต๊อกเดือน ${formatThaiMonth(snapshot.monthKey, 'full')} เรียบร้อยแล้ว`, 'success');
+      setHistoryMonthKey(saveKey);
+      notify(`บันทึกสต๊อกวันที่ ${formatThaiDate(saveKey)} เรียบร้อยแล้ว`, 'success');
     },
     [notify]
   );
 
   const handleDeleteSnapshot = useCallback(
-    (monthKey: string) => {
+    (snapshotKey: string) => {
       setData((prev) => {
         const nextSnapshots = { ...prev.snapshots };
-        delete nextSnapshots[monthKey];
+        delete nextSnapshots[snapshotKey];
         return { ...prev, snapshots: nextSnapshots };
       });
-      notify(`ลบข้อมูลเดือน ${formatThaiMonth(monthKey, 'full')} แล้ว`, 'info');
+      notify(`ลบข้อมูลวันที่ ${formatThaiDate(snapshotKey)} แล้ว`, 'info');
     },
     [notify]
   );
@@ -249,9 +283,9 @@ export default function App() {
   const handleResetToBaseline = useCallback(() => {
     const fresh = createInitialAppData();
     setData(fresh);
-    setHistoryMonthKey('2026-01');
-    setEntryMonthKey('2026-01');
-    notify('รีเซ็ตเป็นข้อมูลตั้งต้นเดือน ม.ค. 2569 แล้ว', 'info');
+    setHistoryMonthKey('2026-01-20');
+    setEntryMonthKey('2026-01-20');
+    notify('รีเซ็ตเป็นข้อมูลตั้งต้นวันที่ 20 ม.ค. 2569 แล้ว', 'info');
   }, [notify]);
 
   const activeNavLabel = NAV_ITEMS.find((n) => n.key === activeView)?.label ?? '';
@@ -308,7 +342,7 @@ export default function App() {
               <span className="mx-1.5 text-slate-300" aria-hidden="true">
                 ·
               </span>
-              {sortedMonthKeys.length} เดือน
+              {sortedMonthKeys.length} บันทึก
             </p>
           </div>
         </div>
@@ -398,13 +432,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setEntryMonthKey(getNextMonthKey(latestMonthKey));
+                setEntryMonthKey(getTodayIsoDate());
                 setActiveView('entry');
               }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#0C3D68] whitespace-nowrap shrink-0 sm:text-sm"
             >
               <PackagePlus className="h-4 w-4" />
-              <span>กรอกเดือนใหม่</span>
+              <span>บันทึกวันใหม่</span>
             </button>
           )}
         </header>
@@ -483,6 +517,7 @@ export default function App() {
               isSigningIn={isSigningIn}
               authNotice={authNotice}
               onSignIn={handleGoogleSignIn}
+              onSignInRedirect={handleGoogleSignInRedirect}
               onSignOut={handleGoogleSignOut}
               onAuthExpired={handleAuthExpired}
               sheetsConfig={sheetsConfig}

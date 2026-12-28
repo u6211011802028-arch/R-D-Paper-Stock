@@ -12,11 +12,11 @@ import {
 import { ArrowRight, FileText, PlusCircle } from 'lucide-react';
 import {
   formatThaiDate,
-  formatThaiMonth,
-  getNextMonthKey,
+  formatThaiDateShort,
   getSnapshotTotals,
   getSortedMonthKeys,
   getStockStatus,
+  getTodayIsoDate,
   sortCatalogItems,
 } from '../data/initialData';
 import { CatalogItem, MonthlySnapshot } from '../types/stock';
@@ -98,7 +98,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       }
       return {
         monthKey,
-        label: formatThaiMonth(monthKey, 'short'),
+        label: formatThaiDateShort(snap.asOfDate || monthKey),
         คงเหลือ: remaining,
         สั่งเพิ่ม: orderMore,
         รวม: remaining + orderMore,
@@ -148,39 +148,39 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const renderDelta = (current: number, prev: number) => {
     if (!previousSnapshot) return null;
     const diff = current - prev;
-    if (diff === 0) return <span className="text-xs text-slate-500">เท่าเดือนก่อน</span>;
+    if (diff === 0) return <span className="text-xs text-slate-500">เท่าครั้งก่อน</span>;
     return (
       <span
         className={`font-mono text-xs tabular-nums ${
           diff > 0 ? 'text-emerald-700' : 'text-amber-700'
         }`}
       >
-        {diff > 0 ? `+${diff}` : diff} จากเดือนก่อน
+        {diff > 0 ? `+${diff}` : diff} จากครั้งก่อน
       </span>
     );
   };
 
   if (!latestSnapshot) {
-    const suggestedMonth = new Date().toISOString().slice(0, 7);
+    const todayIso = getTodayIsoDate();
     return (
       <div className="rounded-xl border border-slate-200 bg-white px-6 py-16 text-center">
         <h2 className="text-lg font-semibold text-slate-900">ยังไม่มีข้อมูลสต๊อกกระดาษ</h2>
         <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-          เริ่มต้นบันทึกสต๊อกกระดาษเดือนแรกของคุณ เพื่อดูยอดคงเหลือ แจ้งเตือนของใกล้หมด และเปรียบเทียบแนวโน้มรายเดือน
+          เริ่มต้นบันทึกสต๊อกกระดาษวันแรกของคุณ เพื่อดูยอดคงเหลือ แจ้งเตือนของใกล้หมด และเปรียบเทียบแนวโน้มตามวันที่
         </p>
         <button
           type="button"
-          onClick={() => onOpenEntryMonth(suggestedMonth)}
+          onClick={() => onOpenEntryMonth(todayIso)}
           className="mt-5 inline-flex items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0C3D68] whitespace-nowrap"
         >
           <PlusCircle className="h-4 w-4" />
-          <span>บันทึกสต๊อกเดือนแรก</span>
+          <span>บันทึกสต๊อกวันแรก</span>
         </button>
       </div>
     );
   }
 
-  const nextSuggestedMonth = getNextMonthKey(latestMonthKey);
+  const todayDateKey = getTodayIsoDate();
 
   return (
     <div className="space-y-6">
@@ -191,15 +191,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             สรุปสต๊อกกระดาษ R&amp;D
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            เดือนล่าสุด {formatThaiMonth(latestMonthKey, 'full')}
+            บันทึกล่าสุด {formatThaiDate(latestSnapshot.asOfDate)}
             <span className="mx-2 text-slate-300" aria-hidden="true">
               ·
             </span>
-            ข้อมูล ณ วันที่ {formatThaiDate(latestSnapshot.asOfDate)}
-            <span className="mx-2 text-slate-300" aria-hidden="true">
-              ·
-            </span>
-            บันทึกแล้ว {sortedMonthKeys.length} เดือน
+            บันทึกแล้ว {sortedMonthKeys.length} วันที่
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -213,25 +209,25 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onOpenEntryMonth(latestMonthKey)}
+            onClick={() => onOpenEntryMonth(latestSnapshot.asOfDate || latestMonthKey)}
             className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
-            แก้ไขเดือนล่าสุด
+            แก้ไขล่าสุด
           </button>
           <button
             type="button"
-            onClick={() => onOpenEntryMonth(nextSuggestedMonth)}
+            onClick={() => onOpenEntryMonth(todayDateKey)}
             className="inline-flex items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#0C3D68] whitespace-nowrap shrink-0"
           >
             <PlusCircle className="h-4 w-4" />
-            <span>บันทึก {formatThaiMonth(nextSuggestedMonth, 'short')}</span>
+            <span>บันทึกวันนี้</span>
           </button>
         </div>
       </div>
 
       {/* 4-Column Full-Width KPI Strip */}
       <section
-        aria-label="ตัวเลขสรุปสต๊อกเดือนล่าสุด"
+        aria-label="ตัวเลขสรุปสต๊อกล่าสุด"
         className="grid grid-cols-2 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white md:grid-cols-4 md:divide-x md:divide-y-0"
       >
         <div className="p-5">
@@ -301,15 +297,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 {chartMode === 'monthly'
-                  ? 'กราฟเปรียบเทียบสต๊อกรายเดือน'
-                  : `สัดส่วนสต๊อกแยกตามหมวด (${formatThaiMonth(latestMonthKey, 'short')})`}
+                  ? 'กราฟเปรียบเทียบสต๊อกตามวันที่'
+                  : `สัดส่วนสต๊อกแยกตามหมวด (${formatThaiDateShort(latestSnapshot.asOfDate)})`}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 {chartMode === 'monthly'
                   ? sortedMonthKeys.length < 2
-                    ? 'บันทึกเดือนถัดไปเพิ่มเพื่อเห็นแนวโน้มการเปลี่ยนแปลงเทียบกันรายเดือน'
-                    : `เปรียบเทียบคงเหลือและสั่งเพิ่มทั้งหมด ${sortedMonthKeys.length} เดือน`
-                  : 'แสดงยอดคงเหลือและสั่งเพิ่มแยกตามแต่ละหมวดหมู่ในเดือนล่าสุด'}
+                    ? 'บันทึกวันถัดไปเพิ่มเพื่อเห็นแนวโน้มการเปลี่ยนแปลงเทียบกันตามวันที่'
+                    : `เปรียบเทียบคงเหลือและสั่งเพิ่มทั้งหมด ${sortedMonthKeys.length} วันที่`
+                  : 'แสดงยอดคงเหลือและสั่งเพิ่มแยกตามแต่ละหมวดหมู่ในวันที่ล่าสุด'}
               </p>
             </div>
 
@@ -330,7 +326,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  รายเดือน
+                  ตามวันที่
                 </button>
                 <button
                   type="button"
@@ -483,12 +479,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <div>
               <h2 className="text-base font-semibold text-slate-900">รายการสต๊อกต่ำ / หมด</h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                อ้างอิงเดือน {formatThaiMonth(latestMonthKey, 'short')}
+                อ้างอิงวันที่ {formatThaiDate(latestSnapshot.asOfDate)}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => onOpenEntryMonth(latestMonthKey)}
+              onClick={() => onOpenEntryMonth(latestSnapshot.asOfDate || latestMonthKey)}
               className="text-xs font-medium text-[#0F4C81] transition-colors hover:text-[#0C3D68] whitespace-nowrap shrink-0"
             >
               ปรับยอด
@@ -498,7 +494,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           {alertItems.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center px-5 py-10 text-center">
               <p className="text-sm font-medium text-emerald-700">สต๊อกทุกรายการอยู่ในเกณฑ์ปกติ</p>
-              <p className="mt-1 text-xs text-slate-500">ไม่มีรายการที่ต่ำกว่าเกณฑ์แจ้งเตือนในเดือนนี้</p>
+              <p className="mt-1 text-xs text-slate-500">ไม่มีรายการที่ต่ำกว่าเกณฑ์แจ้งเตือนในวันที่ล่าสุด</p>
             </div>
           ) : (
             <ul className="flex-1 divide-y divide-slate-100 overflow-y-auto max-h-[340px]">
@@ -557,8 +553,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <table className="w-full min-w-[600px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600">
-                <th className="px-5 py-2.5">เดือน</th>
-                <th className="px-4 py-2.5">ข้อมูล ณ วันที่</th>
+                <th className="px-5 py-2.5">วันที่บันทึก</th>
                 <th className="px-4 py-2.5 text-right">คงเหลือรวม</th>
                 <th className="px-4 py-2.5 text-right">สั่งเพิ่มรวม</th>
                 <th className="px-4 py-2.5 text-right">รวมทั้งสิ้น</th>
@@ -567,25 +562,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {[...sortedMonthKeys].reverse().slice(0, 6).map((monthKey) => {
-                const snap = snapshots[monthKey];
+              {[...sortedMonthKeys].reverse().slice(0, 6).map((dateKey) => {
+                const snap = snapshots[dateKey];
+                const displayDate = snap.asOfDate || dateKey;
                 const totals = getSnapshotTotals(snap, catalog, {
                   includeInactiveWithData: true,
                 });
                 const lowTotal = totals.outCount + totals.lowCount;
                 return (
                   <tr
-                    key={monthKey}
+                    key={dateKey}
                     className="h-11 transition-colors hover:bg-slate-50"
                   >
                     <td className="px-5 py-2 font-medium text-slate-900">
-                      {formatThaiMonth(monthKey, 'full')}{' '}
+                      {formatThaiDate(displayDate)}{' '}
                       <span className="font-mono text-xs font-normal text-slate-400">
-                        ({monthKey})
+                        ({displayDate})
                       </span>
-                    </td>
-                    <td className="px-4 py-2 font-mono text-xs tabular-nums text-slate-600">
-                      {formatThaiDate(snap.asOfDate)}
                     </td>
                     <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-900">
                       {totals.remaining}
@@ -604,7 +597,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     <td className="px-5 py-2 text-right">
                       <button
                         type="button"
-                        onClick={() => onOpenHistoryMonth(monthKey)}
+                        onClick={() => onOpenHistoryMonth(dateKey)}
                         className="text-xs font-medium text-[#0F4C81] hover:text-[#0C3D68] whitespace-nowrap"
                       >
                         เปิดดู

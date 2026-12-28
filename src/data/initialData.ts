@@ -155,10 +155,10 @@ export const INITIAL_SNAPSHOT_2026_01: MonthlySnapshot = {
 
 export function createInitialAppData(): AppDataState {
   return {
-    version: 1,
+    version: 2,
     catalog: INITIAL_CATALOG.map((item) => ({ ...item })),
     snapshots: {
-      '2026-01': {
+      '2026-01-20': {
         ...INITIAL_SNAPSHOT_2026_01,
         rows: Object.fromEntries(
           Object.entries(INITIAL_SNAPSHOT_2026_01.rows).map(([k, v]) => [k, { ...v }])
@@ -207,7 +207,33 @@ export function groupCatalogByCategory(items: CatalogItem[]): Array<{ category: 
 }
 
 export function getSortedMonthKeys(snapshots: Record<string, MonthlySnapshot>): string[] {
-  return Object.keys(snapshots).sort((a, b) => a.localeCompare(b));
+  return Object.keys(snapshots).sort((a, b) => {
+    const dateA = snapshots[a]?.asOfDate || a;
+    const dateB = snapshots[b]?.asOfDate || b;
+    return dateA.localeCompare(dateB) || a.localeCompare(b);
+  });
+}
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getPreviousDateKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const date = new Date(Date.UTC(y, m - 1, d - 1));
+  return date.toISOString().slice(0, 10);
+}
+
+export function getNextDateKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const date = new Date(Date.UTC(y, m - 1, d + 1));
+  return date.toISOString().slice(0, 10);
 }
 
 export function getPreviousMonthKey(monthKey: string): string {
@@ -271,6 +297,15 @@ export function formatThaiDate(dateStr: string): string {
   const day = Number(dayStr);
   if (!year || monthIdx < 0 || monthIdx > 11 || !day) return dateStr;
   return `${day} ${THAI_MONTHS_SHORT[monthIdx]} ${year + 543}`;
+}
+
+export function formatThaiDateShort(dateStr: string): string {
+  const [yearStr, monthStr, dayStr] = dateStr.split('-');
+  const year = Number(yearStr);
+  const monthIdx = Number(monthStr) - 1;
+  const day = Number(dayStr);
+  if (!year || monthIdx < 0 || monthIdx > 11 || !day) return dateStr;
+  return `${day} ${THAI_MONTHS_SHORT[monthIdx]} ${String(year + 543).slice(-2)}`;
 }
 
 export function getSnapshotTotals(

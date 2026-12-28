@@ -11,10 +11,10 @@ import {
 } from 'lucide-react';
 import {
   formatThaiDate,
-  formatThaiMonth,
   getSnapshotTotals,
   getSortedMonthKeys,
   getStockStatus,
+  getTodayIsoDate,
   groupCatalogByCategory,
   sortCatalogItems,
 } from '../data/initialData';
@@ -141,8 +141,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     if (!file) return;
 
     const text = await file.text();
-    const fallbackMonth = new Date().toISOString().slice(0, 7);
-    const parsed = parseMonthlyStockCsv(text, catalog, fallbackMonth);
+    const fallbackDate = getTodayIsoDate();
+    const parsed = parseMonthlyStockCsv(text, catalog, fallbackDate);
     if ('error' in parsed) {
       onNotify(parsed.error, 'error');
       return;
@@ -151,7 +151,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     onRequestConfirm({
       open: true,
       title: `นำเข้าข้อมูลจากไฟล์ ${file.name}?`,
-      description: `บันทึกเป็นประวัติเดือน ${formatThaiMonth(parsed.monthKey, 'full')} (${parsed.monthKey})`,
+      description: `บันทึกเป็นประวัติวันที่ ${formatThaiDate(parsed.asOfDate)} (${parsed.asOfDate})`,
       details: [
         `ข้อมูล ณ วันที่: ${formatThaiDate(parsed.asOfDate)}`,
         `จับคู่รายการเดิมได้ ${parsed.matchedCount} รายการ`,
@@ -163,14 +163,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       onConfirm: () => {
         onSaveSnapshot(
           {
-            monthKey: parsed.monthKey,
+            monthKey: parsed.asOfDate.slice(0, 7),
             asOfDate: parsed.asOfDate,
             updatedAt: new Date().toISOString(),
             rows: parsed.rows,
           },
           parsed.newCatalogItems
         );
-        onSelectMonthKey(parsed.monthKey);
+        onSelectMonthKey(parsed.asOfDate);
       },
     });
   };
@@ -184,9 +184,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   if (sortedDesc.length === 0) {
     return (
       <div className="rounded-xl border border-slate-200 bg-white px-6 py-16 text-center">
-        <h2 className="text-lg font-semibold text-slate-900">ยังไม่มีประวัติสต๊อกรายเดือน</h2>
+        <h2 className="text-lg font-semibold text-slate-900">ยังไม่มีประวัติสต๊อกตามวันที่</h2>
         <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-          บันทึกข้อมูลสต๊อกประจำเดือนอย่างน้อย 1 เดือน หรือนำเข้าไฟล์ CSV เดิมเพื่อเริ่มดูประวัติย้อนหลัง
+          บันทึกข้อมูลสต๊อกอย่างน้อย 1 วัน หรือนำเข้าไฟล์ CSV เดิมเพื่อเริ่มดูประวัติย้อนหลังตามวันที่
         </p>
         <div className="mt-5 flex items-center justify-center gap-3">
           <input
@@ -206,7 +206,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onEditMonth(new Date().toISOString().slice(0, 7))}
+            onClick={() => onEditMonth(getTodayIsoDate())}
             className="inline-flex items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-medium text-white hover:bg-[#0C3D68]"
           >
             <span>ไปหน้ากรอกสต๊อก</span>
@@ -227,8 +227,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </h1>
         <p className="mt-1 text-sm text-slate-700">
           {mode === 'single' && activeSnapshot
-            ? `ประจำเดือน ${formatThaiMonth(activeMonthKey, 'full')} (${activeMonthKey}) · ข้อมูล ณ วันที่ ${formatThaiDate(activeSnapshot.asOfDate)}`
-            : `เปรียบเทียบ ${formatThaiMonth(compareBaseKey, 'full')} เทียบกับ ${formatThaiMonth(compareTargetKey, 'full')}`}
+            ? `ข้อมูล ณ วันที่ ${formatThaiDate(activeSnapshot.asOfDate)} (${activeSnapshot.asOfDate})`
+            : `เปรียบเทียบ ${formatThaiDate(compareBaseKey)} เทียบกับ ${formatThaiDate(compareTargetKey)}`}
         </p>
       </div>
 
@@ -236,14 +236,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       <div className="no-print flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            ประวัติย้อนหลังรายเดือน
+            ประวัติย้อนหลังตามวันที่
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            บันทึกไว้ทั้งหมด {sortedDesc.length} เดือน
+            บันทึกไว้ทั้งหมด {sortedDesc.length} วันที่
             <span className="mx-2 text-slate-300" aria-hidden="true">
               ·
             </span>
-            เลือกดูรายละเอียดรายเดือนหรือเปรียบเทียบผลต่างระหว่าง 2 เดือนได้
+            เลือกดูรายละเอียดแต่ละวันหรือเปรียบเทียบผลต่างระหว่าง 2 วันที่ได้
           </p>
         </div>
 
@@ -267,12 +267,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             type="button"
             onClick={() => {
               exportAllMonthsCsv(snapshots, catalog);
-              onNotify('ส่งออกประวัติทุกเดือน (stock-rd-all-months.csv) แล้ว', 'success');
+              onNotify('ส่งออกประวัติทุกวันที่ (stock-rd-all-months.csv) แล้ว', 'success');
             }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <FileSpreadsheet className="h-4 w-4 text-slate-500" />
-            <span>ส่งออกทุกเดือน</span>
+            <span>ส่งออกทั้งหมด</span>
           </button>
           <button
             type="button"
@@ -285,21 +285,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </div>
       </div>
 
-      {/* Saved Months Selector Strip */}
+      {/* Saved Dates Selector Strip */}
       <div className="no-print flex items-center gap-2 overflow-x-auto pb-1">
-        {sortedDesc.map((monthKey) => {
-          const snap = snapshots[monthKey];
+        {sortedDesc.map((dateKey) => {
+          const snap = snapshots[dateKey];
+          const displayDate = snap.asOfDate || dateKey;
           const totals = getSnapshotTotals(snap, catalog, { includeInactiveWithData: true });
-          const isSelected = mode === 'single' && monthKey === activeMonthKey;
+          const isSelected = mode === 'single' && dateKey === activeMonthKey;
           return (
             <button
-              key={monthKey}
+              key={dateKey}
               type="button"
               onClick={() => {
                 setMode('single');
-                onSelectMonthKey(monthKey);
+                onSelectMonthKey(dateKey);
               }}
-              className={`min-w-[168px] shrink-0 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+              className={`min-w-[184px] shrink-0 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
                 isSelected
                   ? 'border-[#0F4C81] bg-[#EFF5FB]'
                   : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
@@ -311,9 +312,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     isSelected ? 'text-[#0F4C81]' : 'text-slate-900'
                   }`}
                 >
-                  {formatThaiMonth(monthKey, 'short')}
+                  {formatThaiDate(displayDate)}
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">{monthKey}</span>
+                <span className="font-mono text-[10px] text-slate-400">{displayDate}</span>
               </div>
               <div className="mt-1 font-mono text-xs tabular-nums text-slate-600">
                 รวม {totals.total}
@@ -342,7 +343,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              ดูรายเดือน
+              ดูตามวันที่
             </button>
             <button
               type="button"
@@ -356,7 +357,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               }`}
             >
               <ArrowLeftRight className="h-3.5 w-3.5" />
-              <span>เปรียบเทียบ 2 เดือน</span>
+              <span>เปรียบเทียบ 2 วันที่</span>
             </button>
           </div>
 
@@ -372,27 +373,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           {mode === 'compare' && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
               <select
-                aria-label="เดือนตั้งต้น"
+                aria-label="วันที่ตั้งต้น"
                 value={compareBaseKey}
                 onChange={(e) => setCompareBaseKey(e.target.value)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-[#0F4C81] focus:outline-none"
               >
                 {sortedAsc.map((k) => (
                   <option key={k} value={k}>
-                    {formatThaiMonth(k, 'full')} ({k})
+                    {formatThaiDate(snapshots[k]?.asOfDate || k)} ({k})
                   </option>
                 ))}
               </select>
               <span>เทียบกับ</span>
               <select
-                aria-label="เดือนเป้าหมาย"
+                aria-label="วันที่เป้าหมาย"
                 value={compareTargetKey}
                 onChange={(e) => setCompareTargetKey(e.target.value)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-[#0F4C81] focus:outline-none"
               >
                 {sortedAsc.map((k) => (
                   <option key={k} value={k}>
-                    {formatThaiMonth(k, 'full')} ({k})
+                    {formatThaiDate(snapshots[k]?.asOfDate || k)} ({k})
                   </option>
                 ))}
               </select>
@@ -414,20 +415,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               type="button"
               onClick={() => {
                 exportMonthlySnapshotCsv(activeSnapshot, catalog);
-                onNotify(`ส่งออกไฟล์ stock-rd-${activeMonthKey}.csv แล้ว`, 'success');
+                onNotify(`ส่งออกไฟล์ stock-rd-${activeSnapshot.asOfDate}.csv แล้ว`, 'success');
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>CSV เดือนนี้</span>
+              <span>CSV วันนี้</span>
             </button>
             <button
               type="button"
-              onClick={() => onEditMonth(activeMonthKey)}
+              onClick={() => onEditMonth(activeSnapshot.asOfDate || activeMonthKey)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#0C3D68] whitespace-nowrap shrink-0"
             >
               <Pencil className="h-3.5 w-3.5" />
-              <span>แก้ไขเดือนนี้</span>
+              <span>แก้ไขวันนี้</span>
             </button>
           </div>
         )}
@@ -578,16 +579,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                 <th className="px-4 py-3">รหัสสินค้าภายใน</th>
                 <th className="px-3 py-3 text-right">
-                  คงเหลือ ({formatThaiMonth(compareBaseKey, 'short')})
+                  คงเหลือ ({formatThaiDate(compareBaseKey)})
                 </th>
                 <th className="px-3 py-3 text-right">
-                  คงเหลือ ({formatThaiMonth(compareTargetKey, 'short')})
+                  คงเหลือ ({formatThaiDate(compareTargetKey)})
                 </th>
                 <th className="px-3 py-3 text-right">ผลต่างคงเหลือ</th>
                 <th className="px-3 py-3 text-right">
-                  สั่งเพิ่ม ({formatThaiMonth(compareTargetKey, 'short')})
+                  สั่งเพิ่ม ({formatThaiDate(compareTargetKey)})
                 </th>
-                <th className="px-3 py-3 text-right">รวม ({formatThaiMonth(compareTargetKey, 'short')})</th>
+                <th className="px-3 py-3 text-right">รวม ({formatThaiDate(compareTargetKey)})</th>
                 <th className="px-3 py-3 text-right">ผลต่างรวม</th>
               </tr>
             </thead>

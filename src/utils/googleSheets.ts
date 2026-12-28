@@ -218,7 +218,11 @@ export function buildAllMonthsSheetValues(
   snapshots: Record<string, MonthlySnapshot>,
   catalog: CatalogItem[]
 ): Array<Array<string | number>> {
-  const sortedMonths = Object.keys(snapshots).sort((a, b) => a.localeCompare(b));
+  const sortedKeys = Object.keys(snapshots).sort((a, b) => {
+    const dateA = snapshots[a]?.asOfDate || a;
+    const dateB = snapshots[b]?.asOfDate || b;
+    return dateA.localeCompare(dateB) || a.localeCompare(b);
+  });
   const sortedCatalog = sortCatalogItems(catalog);
 
   const values: Array<Array<string | number>> = [
@@ -236,8 +240,8 @@ export function buildAllMonthsSheetValues(
     ],
   ];
 
-  for (const monthKey of sortedMonths) {
-    const snap = snapshots[monthKey];
+  for (const dateKey of sortedKeys) {
+    const snap = snapshots[dateKey];
     for (const item of sortedCatalog) {
       const row = snap.rows[item.id];
       if (!item.active && !row) continue;
@@ -245,8 +249,8 @@ export function buildAllMonthsSheetValues(
       const ord = row ? Math.max(0, Number(row.orderMore) || 0) : 0;
       const rowNum = values.length + 1;
       values.push([
-        monthKey,
-        snap.asOfDate,
+        snap.monthKey || dateKey.slice(0, 7),
+        snap.asOfDate || dateKey,
         item.category,
         item.skuCode,
         item.description,

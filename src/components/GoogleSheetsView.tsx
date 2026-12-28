@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   CloudUpload,
+  Copy,
   Download,
   ExternalLink,
   FilePlus2,
@@ -10,12 +11,13 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
+  Smartphone,
   Unlink,
 } from 'lucide-react';
 import {
   formatThaiDate,
-  formatThaiMonth,
   getSortedMonthKeys,
+  getTodayIsoDate,
 } from '../data/initialData';
 import {
   CatalogItem,
@@ -33,7 +35,11 @@ import {
   writeAllMonthsToSheet,
   writeMonthToSheet,
 } from '../utils/googleSheets';
-import { isEmbeddedInIframe } from '../utils/googleAuth';
+import {
+  isEmbeddedInIframe,
+  isInAppBrowser,
+  isMobileOrStandalone,
+} from '../utils/googleAuth';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface GoogleSheetsViewProps {
@@ -43,6 +49,7 @@ interface GoogleSheetsViewProps {
   isSigningIn: boolean;
   authNotice: string | null;
   onSignIn: () => void;
+  onSignInRedirect?: () => void;
   onSignOut: () => void;
   onAuthExpired: () => void;
   sheetsConfig: SavedSheetsConfig | null;
@@ -61,6 +68,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
   isSigningIn,
   authNotice,
   onSignIn,
+  onSignInRedirect,
   onSignOut,
   onAuthExpired,
   sheetsConfig,
@@ -85,10 +93,10 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
   const [apiError, setApiError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!selectedMonthKey && latestMonthKey) {
+    if ((!selectedMonthKey || !snapshots[selectedMonthKey]) && latestMonthKey) {
       setSelectedMonthKey(latestMonthKey);
     }
-  }, [latestMonthKey, selectedMonthKey]);
+  }, [latestMonthKey, selectedMonthKey, snapshots]);
 
   // Refresh metadata when signed in with an already-linked spreadsheet
   useEffect(() => {
@@ -187,13 +195,13 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
       open: true,
       title: `สร้างไฟล์ Google Sheets ใหม่ "${title}"?`,
       description:
-        'ระบบจะสร้างสเปรดชีตใหม่ใน Google Sheets ของคุณ พร้อมบันทึกข้อมูลสต๊อกเดือนล่าสุดและประวัติทุกเดือนลงไปทันที',
+        'ระบบจะสร้างสเปรดชีตใหม่ใน Google Sheets ของคุณ พร้อมบันทึกข้อมูลสต๊อกวันล่าสุดและประวัติทุกวันที่ลงไปทันที',
       details: [
         `ชื่อไฟล์: ${title}`,
         latestSnap
-          ? `แท็บ “สต๊อกล่าสุด”: ${formatThaiMonth(latestSnap.monthKey, 'full')} (ณ ${formatThaiDate(latestSnap.asOfDate)})`
+          ? `แท็บ “สต๊อกล่าสุด”: ${formatThaiDate(latestSnap.asOfDate)} (${latestSnap.asOfDate})`
           : 'แท็บ “สต๊อกล่าสุด”: ยังไม่มีข้อมูล',
-        `แท็บ “ประวัติรายเดือน”: ${sortedMonthKeys.length} เดือน`,
+        `แท็บ “ประวัติรายเดือน”: ${sortedMonthKeys.length} วันที่`,
       ],
       confirmLabel: 'สร้างและบันทึกข้อมูล',
       onConfirm: async () => {
@@ -250,13 +258,14 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
     if (!accessToken || !sheetsConfig) return;
     const snap = snapshots[selectedMonthKey];
     if (!snap) {
-      onNotify('ไม่พบข้อมูลเดือนที่เลือก', 'warning');
+      onNotify('ไม่พบข้อมูลวันที่เลือก', 'warning');
       return;
     }
 
+    const snapDateKey = snap.asOfDate || selectedMonthKey;
     const tabTitle =
       targetMode === 'monthTab'
-        ? snap.monthKey
+        ? snapDateKey
         : sheetsConfig.selectedSheetTitle || metadata?.sheets[0]?.title || '';
     if (!tabTitle) {
       onNotify('กรุณาเลือกแท็บในไฟล์ Google Sheets ก่อน', 'warning');
@@ -271,12 +280,12 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
         ? `บันทึกทับข้อมูลในแท็บ "${tabTitle}"?`
         : `สร้างแท็บ "${tabTitle}" และบันทึกข้อมูล?`,
       description: tabExists
-        ? `ข้อมูลเดิมในแท็บ "${tabTitle}" ของไฟล์ "${sheetsConfig.spreadsheetTitle}" จะถูกแทนที่ด้วยสต๊อกเดือน ${formatThaiMonth(snap.monthKey, 'full')} (รูปแบบเดียวกับ CSV พร้อมสูตรคำนวณคอลัมน์รวม)`
-        : `ระบบจะเพิ่มแท็บใหม่ชื่อ "${tabTitle}" ในไฟล์ "${sheetsConfig.spreadsheetTitle}" และบันทึกข้อมูลสต๊อกเดือน ${formatThaiMonth(snap.monthKey, 'full')} ลงไป`,
+        ? `ข้อมูลเดิมในแท็บ "${tabTitle}" ของไฟล์ "${sheetsConfig.spreadsheetTitle}" จะถูกแทนที่ด้วยสต๊อกวันที่ ${formatThaiDate(snapDateKey)} (รูปแบบเดียวกับ CSV พร้อมสูตรคำนวณคอลัมน์รวม)`
+        : `ระบบจะเพิ่มแท็บใหม่ชื่อ "${tabTitle}" ในไฟล์ "${sheetsConfig.spreadsheetTitle}" และบันทึกข้อมูลสต๊อกวันที่ ${formatThaiDate(snapDateKey)} ลงไป`,
       details: [
         `ไฟล์: ${sheetsConfig.spreadsheetTitle}`,
         `แท็บปลายทาง: ${tabTitle}`,
-        `ข้อมูล ณ วันที่: ${formatThaiDate(snap.asOfDate)}`,
+        `ข้อมูล ณ วันที่: ${formatThaiDate(snapDateKey)}`,
         `จำนวนรายการ: ${catalog.filter((c) => c.active || snap.rows[c.id]).length} รายการ`,
       ],
       confirmLabel: 'ยืนยันบันทึกเข้า Google Sheets',
@@ -299,7 +308,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             lastSyncedAt: new Date().toISOString(),
           });
           onNotify(
-            `บันทึกเดือน ${formatThaiMonth(snap.monthKey, 'full')} ลงแท็บ "${tabTitle}" เรียบร้อยแล้ว`,
+            `บันทึกวันที่ ${formatThaiDate(snapDateKey)} ลงแท็บ "${tabTitle}" เรียบร้อยแล้ว`,
             'success'
           );
         } catch (err) {
@@ -323,11 +332,11 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
       title: tabExists
         ? `ซิงก์ประวัติทั้งหมดทับแท็บ "${historyTabTitle}"?`
         : `สร้างแท็บ "${historyTabTitle}" และบันทึกประวัติทั้งหมด?`,
-      description: `ระบบจะเขียนตารางรวมประวัติสต๊อกทั้งหมด ${sortedMonthKeys.length} เดือนลงในไฟล์ "${sheetsConfig.spreadsheetTitle}"`,
+      description: `ระบบจะเขียนตารางรวมประวัติสต๊อกทั้งหมด ${sortedMonthKeys.length} วันที่ลงในไฟล์ "${sheetsConfig.spreadsheetTitle}"`,
       details: [
         `ไฟล์: ${sheetsConfig.spreadsheetTitle}`,
         `แท็บปลายทาง: ${historyTabTitle}`,
-        `จำนวนเดือนทั้งหมด: ${sortedMonthKeys.length} เดือน`,
+        `จำนวนบันทึกทั้งหมด: ${sortedMonthKeys.length} วันที่`,
       ],
       confirmLabel: 'ยืนยันซิงก์ประวัติ',
       onConfirm: async () => {
@@ -348,7 +357,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             lastSyncedAt: new Date().toISOString(),
           });
           onNotify(
-            `ซิงก์ประวัติทั้งหมด ${sortedMonthKeys.length} เดือนลงแท็บ "${historyTabTitle}" แล้ว`,
+            `ซิงก์ประวัติทั้งหมด ${sortedMonthKeys.length} วันที่ลงแท็บ "${historyTabTitle}" แล้ว`,
             'success'
           );
         } catch (err) {
@@ -375,7 +384,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
         sheetsConfig.spreadsheetId,
         tabTitle,
         catalog,
-        new Date().toISOString().slice(0, 7),
+        getTodayIsoDate(),
         accessToken
       );
       if ('error' in parsed) {
@@ -387,7 +396,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
       onRequestConfirm({
         open: true,
         title: `นำเข้าข้อมูลจากแท็บ "${tabTitle}"?`,
-        description: `พบข้อมูลสต๊อกประจำเดือน ${formatThaiMonth(parsed.monthKey, 'full')} (${parsed.monthKey}) ใน Google Sheets`,
+        description: `พบข้อมูลสต๊อกวันที่ ${formatThaiDate(parsed.asOfDate)} (${parsed.asOfDate}) ใน Google Sheets`,
         details: [
           `ไฟล์: ${sheetsConfig.spreadsheetTitle}`,
           `ข้อมูล ณ วันที่: ${formatThaiDate(parsed.asOfDate)}`,
@@ -400,14 +409,14 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
         onConfirm: () => {
           onSaveSnapshot(
             {
-              monthKey: parsed.monthKey,
+              monthKey: parsed.asOfDate.slice(0, 7),
               asOfDate: parsed.asOfDate,
               updatedAt: new Date().toISOString(),
               rows: parsed.rows,
             },
             parsed.newCatalogItems
           );
-          setSelectedMonthKey(parsed.monthKey);
+          setSelectedMonthKey(parsed.asOfDate);
           onUpdateSheetsConfig({
             ...sheetsConfig,
             lastSyncedAt: new Date().toISOString(),
@@ -432,6 +441,35 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
 
   // Signed-out state: dedicated Google Sheets connect screen (never fake Workspace data)
   if (!user || !accessToken) {
+    const inAppBrowser = isInAppBrowser();
+    const mobileOrPwa = isMobileOrStandalone();
+    const currentHostname =
+      typeof window !== 'undefined' ? window.location.hostname : '';
+    const isGitHubPages = currentHostname.endsWith('.github.io');
+    const showDomainHelp =
+      isGitHubPages || Boolean(authNotice?.includes('Authorized domains'));
+
+    const copyText = async (text: string, label: string) => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const textarea = document.createElement('textarea');
+          textarea.value = text;
+          textarea.style.position = 'fixed';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.focus();
+          textarea.select();
+          document.execCommand('copy');
+          document.body.removeChild(textarea);
+        }
+        onNotify(`คัดลอก${label}แล้ว`, 'success');
+      } catch {
+        onNotify(`ไม่สามารถคัดลอก${label}ได้ กรุณาคัดลอกด้วยตนเอง`, 'warning');
+      }
+    };
+
     return (
       <div className="space-y-6">
         <div>
@@ -443,7 +481,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
           </p>
         </div>
 
-        <div className="mx-auto max-w-xl rounded-xl border border-slate-200 bg-white p-8 text-center">
+        <div className="mx-auto max-w-xl rounded-xl border border-slate-200 bg-white p-5 text-center sm:p-8">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#EFF5FB] text-[#0F4C81]">
             <FileSpreadsheet className="h-6 w-6" />
           </div>
@@ -451,8 +489,34 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             เชื่อมต่อบัญชี Google เพื่อใช้งาน Google Sheets
           </h2>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-600">
-            เมื่อเข้าสู่ระบบแล้ว แอปจะสามารถสร้างไฟล์ Google Sheets ใหม่ อ่านข้อมูลจากไฟล์สต๊อกเดิมของคุณ และบันทึกยอดประจำเดือนพร้อมสูตรคำนวณคอลัมน์รวมได้ โดยจะขอสิทธิ์เข้าถึงและอัปเดตข้อมูลเมื่อคุณกดยืนยันเท่านั้น
+            เมื่อเข้าสู่ระบบแล้ว แอปจะสามารถสร้างไฟล์ Google Sheets ใหม่ อ่านข้อมูลจากไฟล์สต๊อกเดิมของคุณ และบันทึกยอดตามวันที่พร้อมสูตรคำนวณคอลัมน์รวมได้ โดยจะขอสิทธิ์เข้าถึงและอัปเดตข้อมูลเมื่อคุณกดยืนยันเท่านั้น
           </p>
+
+          {inAppBrowser && (
+            <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-left text-xs leading-relaxed text-amber-950">
+              <div className="flex items-start gap-2">
+                <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold">
+                    คุณกำลังเปิดผ่านเบราว์เซอร์ภายในแอป (เช่น LINE / Facebook / Instagram)
+                  </p>
+                  <p className="mt-1 text-amber-900">
+                    Google ไม่อนุญาตให้เข้าสู่ระบบจากหน้าต่างนี้ กรุณากดเมนู ⋮ หรือ แชร์ แล้วเลือก{' '}
+                    <span className="font-semibold">“เปิดในเบราว์เซอร์ (Safari / Chrome)”</span>{' '}
+                    หรือคัดลอกลิงก์ด้านล่างไปเปิดใน Safari/Chrome
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => copyText(window.location.href, 'ลิงก์แอป')}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-amber-400/60 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-950 hover:bg-amber-100"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>คัดลอกลิงก์เปิดใน Safari / Chrome</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {authNotice && (
             <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-left text-xs leading-relaxed text-amber-900">
@@ -460,12 +524,23 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             </div>
           )}
 
-          {typeof window !== 'undefined' &&
-            window.location.hostname.endsWith('.github.io') && (
-              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-left text-xs leading-relaxed text-slate-700">
-                หมายเหตุ: หากล็อคอินจากโดเมน <span className="font-mono">{window.location.hostname}</span> ไม่ได้ กรุณาเพิ่มโดเมนนี้ใน Firebase Console → Authentication → Settings → Authorized domains
-              </div>
-            )}
+          {showDomainHelp && currentHostname && (
+            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-left text-xs leading-relaxed text-slate-700">
+              <p>
+                หมายเหตุ: หากล็อคอินจากโดเมน{' '}
+                <span className="font-mono font-medium text-slate-900">{currentHostname}</span>{' '}
+                ไม่ได้ กรุณาเพิ่มโดเมนนี้ใน Firebase Console → Authentication → Settings → Authorized domains
+              </p>
+              <button
+                type="button"
+                onClick={() => copyText(currentHostname, 'ชื่อโดเมน')}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                <Copy className="h-3 w-3" />
+                <span>คัดลอกชื่อโดเมน</span>
+              </button>
+            </div>
+          )}
 
           <div className="mt-6 flex flex-col items-center gap-3">
             <GoogleSignInButton
@@ -473,6 +548,19 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               loading={isSigningIn}
               label="Sign in with Google"
             />
+
+            {onSignInRedirect && (mobileOrPwa || authNotice) && (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={onSignInRedirect}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F4C81]/30 bg-[#EFF5FB] px-3.5 py-2 text-xs font-medium text-[#0F4C81] transition-colors hover:bg-[#E1EEF9] disabled:opacity-50"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>เข้าสู่ระบบแบบเปลี่ยนหน้า (สำหรับมือถือ / PWA)</span>
+              </button>
+            )}
+
             {isEmbeddedInIframe() && (
               <a
                 href={window.location.href}
@@ -704,7 +792,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             </label>
 
             <label className="block text-xs font-medium text-slate-700">
-              <span className="mb-1.5 block">เลือกเดือนที่ต้องการบันทึกเข้า Google Sheets</span>
+              <span className="mb-1.5 block">เลือกวันที่ที่ต้องการบันทึกเข้า Google Sheets</span>
               <select
                 value={selectedMonthKey}
                 onChange={(e) => setSelectedMonthKey(e.target.value)}
@@ -712,14 +800,16 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F4C81] focus:outline-none disabled:opacity-50"
               >
                 {sortedMonthKeys.length === 0 ? (
-                  <option value="">ยังไม่มีข้อมูลเดือนที่บันทึก</option>
+                  <option value="">ยังไม่มีข้อมูลวันที่บันทึก</option>
                 ) : (
-                  [...sortedMonthKeys].reverse().map((mk) => (
-                    <option key={mk} value={mk}>
-                      {formatThaiMonth(mk, 'full')} ({mk}) — ณ{' '}
-                      {formatThaiDate(snapshots[mk].asOfDate)}
-                    </option>
-                  ))
+                  [...sortedMonthKeys].reverse().map((dk) => {
+                    const displayDate = snapshots[dk]?.asOfDate || dk;
+                    return (
+                      <option key={dk} value={dk}>
+                        {formatThaiDate(displayDate)} ({displayDate})
+                      </option>
+                    );
+                  })
                 )}
               </select>
             </label>
@@ -737,7 +827,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               ) : (
                 <CloudUpload className="h-4 w-4" />
               )}
-              <span>บันทึกเดือนนี้ลงแท็บที่เลือก</span>
+              <span>บันทึกวันนี้ลงแท็บที่เลือก</span>
             </button>
 
             <button
@@ -747,7 +837,12 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <FileSpreadsheet className="h-4 w-4 text-slate-500" />
-              <span>บันทึกแยกแท็บ {selectedMonthKey || 'YYYY-MM'}</span>
+              <span>
+                บันทึกแยกแท็บ{' '}
+                {selectedMonthKey
+                  ? snapshots[selectedMonthKey]?.asOfDate || selectedMonthKey
+                  : 'YYYY-MM-DD'}
+              </span>
             </button>
 
             <button
@@ -761,7 +856,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               ) : (
                 <CloudUpload className="h-4 w-4 text-slate-500" />
               )}
-              <span>ซิงก์ประวัติทุกเดือน ({sortedMonthKeys.length})</span>
+              <span>ซิงก์ประวัติทุกวันที่ ({sortedMonthKeys.length})</span>
             </button>
 
             <button

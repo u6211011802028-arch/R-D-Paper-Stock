@@ -16,11 +16,11 @@ import {
 } from 'lucide-react';
 import {
   formatThaiDate,
-  formatThaiMonth,
-  getNextMonthKey,
-  getPreviousMonthKey,
+  getNextDateKey,
+  getPreviousDateKey,
   getSortedMonthKeys,
   getStockStatus,
+  getTodayIsoDate,
   groupCatalogByCategory,
   sortCatalogItems,
 } from '../data/initialData';
@@ -100,10 +100,10 @@ function buildDraftRows(
   return rows;
 }
 
-function defaultAsOfDate(monthKey: string): string {
-  const today = new Date().toISOString().slice(0, 10);
-  if (today.startsWith(monthKey)) return today;
-  return `${monthKey}-20`;
+function normalizeDateKey(input: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(input)) return input;
+  if (/^\d{4}-\d{2}$/.test(input)) return `${input}-20`;
+  return getTodayIsoDate();
 }
 
 export const EntryView: React.FC<EntryViewProps> = ({
@@ -121,22 +121,24 @@ export const EntryView: React.FC<EntryViewProps> = ({
   onAuthExpired,
   onOpenSheetsView,
 }) => {
-  const sortedMonthKeys = useMemo(() => getSortedMonthKeys(snapshots), [snapshots]);
-  const existingSnapshot = snapshots[selectedMonthKey];
+  const selectedDateKey = normalizeDateKey(selectedMonthKey);
+  const sortedDateKeys = useMemo(() => getSortedMonthKeys(snapshots), [snapshots]);
+  const existingSnapshot = snapshots[selectedDateKey];
 
-  // Find nearest earlier saved month for carry-over default
-  const nearestPrevMonthKey = useMemo(() => {
-    const earlier = sortedMonthKeys.filter((k) => k < selectedMonthKey);
+  // Find nearest earlier saved date for carry-over default
+  const nearestPrevDateKey = useMemo(() => {
+    const earlier = sortedDateKeys.filter((k) => {
+      const d = snapshots[k]?.asOfDate || k;
+      return d < selectedDateKey;
+    });
     return earlier.length > 0 ? earlier[earlier.length - 1] : undefined;
-  }, [sortedMonthKeys, selectedMonthKey]);
+  }, [sortedDateKeys, snapshots, selectedDateKey]);
 
-  const nearestPrevSnapshot = nearestPrevMonthKey
-    ? snapshots[nearestPrevMonthKey]
+  const nearestPrevSnapshot = nearestPrevDateKey
+    ? snapshots[nearestPrevDateKey]
     : undefined;
 
-  const [asOfDate, setAsOfDate] = useState<string>(() =>
-    existingSnapshot ? existingSnapshot.asOfDate : defaultAsOfDate(selectedMonthKey)
-  );
+  const [asOfDate, setAsOfDate] = useState<string>(selectedDateKey);
   const [draftRows, setDraftRows] = useState<Record<string, MonthlyEntryRow>>(() =>
     existingSnapshot
       ? buildDraftRows(catalog, existingSnapshot, 'exact')
@@ -150,22 +152,25 @@ export const EntryView: React.FC<EntryViewProps> = ({
   const [isPushingSheet, setIsPushingSheet] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Sync draft when switching selectedMonthKey
+  // Sync draft when switching selectedDateKey
   useEffect(() => {
-    const snap = snapshots[selectedMonthKey];
+    const snap = snapshots[selectedDateKey];
     if (snap) {
-      setAsOfDate(snap.asOfDate);
+      setAsOfDate(snap.asOfDate || selectedDateKey);
       setDraftRows(buildDraftRows(catalog, snap, 'exact'));
     } else {
-      const earlier = getSortedMonthKeys(snapshots).filter((k) => k < selectedMonthKey);
+      const earlier = getSortedMonthKeys(snapshots).filter((k) => {
+        const d = snapshots[k]?.asOfDate || k;
+        return d < selectedDateKey;
+      });
       const prevKey = earlier.length > 0 ? earlier[earlier.length - 1] : undefined;
       const prevSnap = prevKey ? snapshots[prevKey] : undefined;
-      setAsOfDate(defaultAsOfDate(selectedMonthKey));
+      setAsOfDate(selectedDateKey);
       setDraftRows(buildDraftRows(catalog, prevSnap, prevSnap ? 'fromTotal' : 'zero'));
     }
     setIsDirty(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedMonthKey]);
+  }, [selectedDateKey]);
 
   // Ensure newly added active catalog items exist in draft rows
   useEffect(() => {
@@ -245,21 +250,23 @@ export const EntryView: React.FC<EntryViewProps> = ({
     setIsDirty(true);
   };
 
-  const handleMonthSwitch = (nextMonthKey: string) => {
-    if (!nextMonthKey || nextMonthKey === selectedMonthKey) return;
+  const handleDateSwitch = (nextDateKey: string) => {
+    if (!nextDateKey || !/^\d{4}-\d{2}-\d{2}$/.test(nextDateKey) || nextDateKey === selectedDateKey) {
+      return;
+    }
     if (isDirty) {
       onRequestConfirm({
         open: true,
-        title: 'เปลี่ยนเดือนโดยไม่บันทึก?',
-        description: `คุณมีการแก้ไขที่ยังไม่บันทึกในเดือน ${formatThaiMonth(selectedMonthKey, 'full')} หากเปลี่ยนเดือนข้อมูลที่แก้ไขจะหายไป`,
-        confirmLabel: 'เปลี่ยนเดือน',
+        title: 'เปลี่ยนวันที่โดยไม่บันทึก?',
+        description: `คุณมีการแก้ไขที่ยังไม่บันทึกในวันที่ ${formatThaiDate(selectedDateKey)} หากเปลี่ยนวันที่ข้อมูลที่แก้ไขจะหายไป`,
+        confirmLabel: 'เปลี่ยนวันที่',
         cancelLabel: 'อยู่หน้านี้ต่อ',
         tone: 'danger',
-        onConfirm: () => onChangeMonthKey(nextMonthKey),
+        onConfirm: () => onChangeMonthKey(nextDateKey),
       });
       return;
     }
-    onChangeMonthKey(nextMonthKey);
+    onChangeMonthKey(nextDateKey);
   };
 
   const handlePullFromPrevious = (mode: 'fromTotal' | 'fromRemaining' | 'zero') => {
@@ -269,21 +276,22 @@ export const EntryView: React.FC<EntryViewProps> = ({
       onNotify('ล้างตัวเลขทุกรายการเป็น 0 แล้ว', 'info');
       return;
     }
-    if (!nearestPrevSnapshot || !nearestPrevMonthKey) {
-      onNotify('ยังไม่มีข้อมูลเดือนก่อนหน้าสำหรับดึงยอด', 'warning');
+    if (!nearestPrevSnapshot || !nearestPrevDateKey) {
+      onNotify('ยังไม่มีข้อมูลครั้งก่อนหน้าสำหรับดึงยอด', 'warning');
       return;
     }
     setDraftRows(buildDraftRows(editableCatalog, nearestPrevSnapshot, mode));
     setIsDirty(true);
     onNotify(
       mode === 'fromTotal'
-        ? `ดึงยอดรวมจากเดือน ${formatThaiMonth(nearestPrevMonthKey, 'short')} มาเป็นคงเหลือแล้ว`
-        : `ดึงยอดคงเหลือจากเดือน ${formatThaiMonth(nearestPrevMonthKey, 'short')} แล้ว`,
+        ? `ดึงยอดรวมจากวันที่ ${formatThaiDate(nearestPrevDateKey)} มาเป็นคงเหลือแล้ว`
+        : `ดึงยอดคงเหลือจากวันที่ ${formatThaiDate(nearestPrevDateKey)} แล้ว`,
       'info'
     );
   };
 
   const executeSave = () => {
+    const saveDate = asOfDate || selectedDateKey;
     const cleanRows: Record<string, MonthlyEntryRow> = {};
     for (const item of editableCatalog) {
       const row = draftRows[item.id];
@@ -296,13 +304,16 @@ export const EntryView: React.FC<EntryViewProps> = ({
     }
 
     const snapshot: MonthlySnapshot = {
-      monthKey: selectedMonthKey,
-      asOfDate: asOfDate || defaultAsOfDate(selectedMonthKey),
+      monthKey: saveDate.slice(0, 7),
+      asOfDate: saveDate,
       updatedAt: new Date().toISOString(),
       rows: cleanRows,
     };
 
     onSaveSnapshot(snapshot);
+    if (saveDate !== selectedDateKey) {
+      onChangeMonthKey(saveDate);
+    }
     setIsDirty(false);
   };
 
@@ -310,9 +321,9 @@ export const EntryView: React.FC<EntryViewProps> = ({
     if (existingSnapshot) {
       onRequestConfirm({
         open: true,
-        title: `บันทึกทับข้อมูลเดือน ${formatThaiMonth(selectedMonthKey, 'full')}?`,
+        title: `บันทึกทับข้อมูลวันที่ ${formatThaiDate(asOfDate)}?`,
         description:
-          'เดือนนี้มีข้อมูลบันทึกไว้อยู่แล้ว การบันทึกจะแทนที่ตัวเลขและหมายเหตุเดิมทั้งหมด',
+          'วันที่นี้มีข้อมูลบันทึกไว้อยู่แล้ว การบันทึกจะแทนที่ตัวเลขและหมายเหตุเดิมของวันนี้',
         details: [
           `ข้อมูล ณ วันที่: ${formatThaiDate(asOfDate)}`,
           `จำนวนรายการ: ${editableCatalog.length} รายการ`,
@@ -330,26 +341,27 @@ export const EntryView: React.FC<EntryViewProps> = ({
     if (!existingSnapshot) return;
     onRequestConfirm({
       open: true,
-      title: `ลบข้อมูลเดือน ${formatThaiMonth(selectedMonthKey, 'full')}?`,
-      description: 'การลบจะนำประวัติสต๊อกของเดือนนี้ออกจากเครื่องถาวร และไม่สามารถย้อนกลับได้',
-      confirmLabel: 'ลบเดือนนี้',
+      title: `ลบข้อมูลวันที่ ${formatThaiDate(selectedDateKey)}?`,
+      description: 'การลบจะนำประวัติสต๊อกของวันที่นี้ออกจากเครื่องถาวร และไม่สามารถย้อนกลับได้',
+      confirmLabel: 'ลบวันนี้',
       tone: 'danger',
       onConfirm: () => {
-        onDeleteSnapshot(selectedMonthKey);
+        onDeleteSnapshot(selectedDateKey);
         setIsDirty(false);
       },
     });
   };
 
   const handleExportCurrentCsv = () => {
+    const saveDate = asOfDate || selectedDateKey;
     const tempSnapshot: MonthlySnapshot = {
-      monthKey: selectedMonthKey,
-      asOfDate,
+      monthKey: saveDate.slice(0, 7),
+      asOfDate: saveDate,
       updatedAt: new Date().toISOString(),
       rows: draftRows,
     };
     exportMonthlySnapshotCsv(tempSnapshot, catalog);
-    onNotify(`ส่งออกไฟล์ stock-rd-${selectedMonthKey}.csv แล้ว`, 'success');
+    onNotify(`ส่งออกไฟล์ stock-rd-${saveDate}.csv แล้ว`, 'success');
   };
 
   const handleSaveToGoogleSheets = () => {
@@ -358,7 +370,8 @@ export const EntryView: React.FC<EntryViewProps> = ({
       return;
     }
 
-    const tabTitle = sheetsConfig.selectedSheetTitle || selectedMonthKey;
+    const saveDate = asOfDate || selectedDateKey;
+    const tabTitle = sheetsConfig.selectedSheetTitle || saveDate;
     const cleanRows: Record<string, MonthlyEntryRow> = {};
     for (const item of editableCatalog) {
       const row = draftRows[item.id];
@@ -371,15 +384,15 @@ export const EntryView: React.FC<EntryViewProps> = ({
     }
 
     const snapshot: MonthlySnapshot = {
-      monthKey: selectedMonthKey,
-      asOfDate: asOfDate || defaultAsOfDate(selectedMonthKey),
+      monthKey: saveDate.slice(0, 7),
+      asOfDate: saveDate,
       updatedAt: new Date().toISOString(),
       rows: cleanRows,
     };
 
     onRequestConfirm({
       open: true,
-      title: `บันทึกเดือน ${formatThaiMonth(selectedMonthKey, 'full')} เข้า Google Sheets?`,
+      title: `บันทึกวันที่ ${formatThaiDate(saveDate)} เข้า Google Sheets?`,
       description: `ข้อมูลในแท็บ "${tabTitle}" ของไฟล์ "${sheetsConfig.spreadsheetTitle}" จะถูกอัปเดตให้ตรงกับยอดปัจจุบันในตารางนี้`,
       details: [
         `ไฟล์: ${sheetsConfig.spreadsheetTitle}`,
@@ -399,6 +412,9 @@ export const EntryView: React.FC<EntryViewProps> = ({
             accessToken
           );
           onSaveSnapshot(snapshot);
+          if (saveDate !== selectedDateKey) {
+            onChangeMonthKey(saveDate);
+          }
           setIsDirty(false);
           onUpdateSheetsConfig?.({
             ...sheetsConfig,
@@ -435,7 +451,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
     if (!file) return;
 
     const text = await file.text();
-    const parsed = parseMonthlyStockCsv(text, catalog, selectedMonthKey);
+    const parsed = parseMonthlyStockCsv(text, catalog, selectedDateKey);
     if ('error' in parsed) {
       onNotify(parsed.error, 'error');
       return;
@@ -444,7 +460,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
     onRequestConfirm({
       open: true,
       title: `นำเข้าข้อมูลจากไฟล์ ${file.name}?`,
-      description: `ระบบพบรายการสต๊อกที่พร้อมนำเข้าเป็นเดือน ${formatThaiMonth(parsed.monthKey, 'full')} (${parsed.monthKey})`,
+      description: `ระบบพบรายการสต๊อกวันที่ ${formatThaiDate(parsed.asOfDate)} (${parsed.asOfDate})`,
       details: [
         `ข้อมูล ณ วันที่: ${formatThaiDate(parsed.asOfDate)}`,
         `จับคู่รายการเดิมได้ ${parsed.matchedCount} รายการ`,
@@ -456,14 +472,14 @@ export const EntryView: React.FC<EntryViewProps> = ({
       onConfirm: () => {
         onSaveSnapshot(
           {
-            monthKey: parsed.monthKey,
+            monthKey: parsed.asOfDate.slice(0, 7),
             asOfDate: parsed.asOfDate,
             updatedAt: new Date().toISOString(),
             rows: parsed.rows,
           },
           parsed.newCatalogItems
         );
-        onChangeMonthKey(parsed.monthKey);
+        onChangeMonthKey(parsed.asOfDate);
         setAsOfDate(parsed.asOfDate);
         setDraftRows(parsed.rows);
         setIsDirty(false);
@@ -477,8 +493,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
       <div className="print-only mb-4 border-b border-slate-300 pb-3">
         <h1 className="text-xl font-bold text-slate-900">สต๊อกกระดาษ R&amp;D</h1>
         <p className="mt-1 text-sm text-slate-700">
-          ประจำเดือน {formatThaiMonth(selectedMonthKey, 'full')} ({selectedMonthKey}) · ข้อมูล ณ วันที่{' '}
-          {formatThaiDate(asOfDate)}
+          ข้อมูล ณ วันที่ {formatThaiDate(asOfDate)} ({asOfDate})
         </p>
       </div>
 
@@ -486,12 +501,12 @@ export const EntryView: React.FC<EntryViewProps> = ({
       <div className="no-print flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            กรอกสต๊อกประจำเดือน
+            กรอกสต๊อกตามวันที่
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             {existingSnapshot ? (
               <>
-                บันทึกไว้แล้วเมื่อ{' '}
+                บันทึกวันที่ {formatThaiDate(selectedDateKey)} ไว้แล้วเมื่อ{' '}
                 {new Date(existingSnapshot.updatedAt).toLocaleString('th-TH', {
                   dateStyle: 'medium',
                   timeStyle: 'short',
@@ -499,13 +514,13 @@ export const EntryView: React.FC<EntryViewProps> = ({
               </>
             ) : (
               <>
-                เดือนใหม่ (ยังไม่บันทึก)
-                {nearestPrevMonthKey && (
+                วันที่ใหม่ (ยังไม่บันทึก)
+                {nearestPrevDateKey && (
                   <>
                     <span className="mx-2 text-slate-300" aria-hidden="true">
                       ·
                     </span>
-                    ดึงยอดรวมเริ่มต้นจาก {formatThaiMonth(nearestPrevMonthKey, 'short')} ให้แล้ว
+                    ดึงยอดรวมเริ่มต้นจากวันที่ {formatThaiDate(nearestPrevDateKey)} ให้แล้ว
                   </>
                 )}
               </>
@@ -580,57 +595,54 @@ export const EntryView: React.FC<EntryViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#0C3D68] whitespace-nowrap shrink-0"
           >
             <Save className="h-4 w-4" />
-            <span>{existingSnapshot ? 'บันทึกทับเดือนนี้' : 'บันทึกเดือนนี้'}</span>
+            <span>{existingSnapshot ? 'บันทึกทับวันที่นี้' : 'บันทึกวันที่นี้'}</span>
           </button>
         </div>
       </div>
 
-      {/* Month & Carry-over Controls */}
+      {/* Date & Carry-over Controls */}
       <div className="no-print flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => handleMonthSwitch(getPreviousMonthKey(selectedMonthKey))}
-              aria-label="เดือนก่อนหน้า"
+              onClick={() => handleDateSwitch(getPreviousDateKey(selectedDateKey))}
+              aria-label="วันก่อนหน้า"
               className="rounded-lg border border-slate-200 p-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
             <input
-              type="month"
-              aria-label="เลือกเดือนที่ต้องการกรอก"
-              value={selectedMonthKey}
-              onChange={(e) => handleMonthSwitch(e.target.value)}
+              type="date"
+              aria-label="เลือกวันที่ที่ต้องการบันทึก"
+              value={asOfDate}
+              onChange={(e) => {
+                if (e.target.value) {
+                  handleDateSwitch(e.target.value);
+                }
+              }}
               className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-sm text-slate-900 focus:border-[#0F4C81] focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/15"
             />
             <button
               type="button"
-              onClick={() => handleMonthSwitch(getNextMonthKey(selectedMonthKey))}
-              aria-label="เดือนถัดไป"
+              onClick={() => handleDateSwitch(getNextDateKey(selectedDateKey))}
+              aria-label="วันถัดไป"
               className="rounded-lg border border-slate-200 p-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
             <span className="ml-1 text-sm font-medium text-slate-700 whitespace-nowrap">
-              {formatThaiMonth(selectedMonthKey, 'full')}
+              {formatThaiDate(asOfDate)}
             </span>
           </div>
 
-          <div className="h-5 w-px bg-slate-200 hidden sm:block" aria-hidden="true" />
-
-          <label className="flex items-center gap-2 text-xs font-medium text-slate-600">
-            <span className="whitespace-nowrap">ข้อมูล ณ วันที่</span>
-            <input
-              type="date"
-              value={asOfDate}
-              onChange={(e) => {
-                setAsOfDate(e.target.value);
-                setIsDirty(true);
-              }}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-[#0F4C81] focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/15"
-            />
-          </label>
+          <button
+            type="button"
+            onClick={() => handleDateSwitch(getTodayIsoDate())}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+          >
+            วันนี้
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -641,7 +653,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
           >
             <Copy className="h-3.5 w-3.5" />
-            <span>ดึงยอดรวมเดือนก่อน</span>
+            <span>ดึงยอดรวมครั้งก่อน</span>
           </button>
           <button
             type="button"
@@ -650,7 +662,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
           >
             <Copy className="h-3.5 w-3.5" />
-            <span>ดึงคงเหลือเดือนก่อน</span>
+            <span>ดึงคงเหลือครั้งก่อน</span>
           </button>
           <button
             type="button"
@@ -667,7 +679,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 whitespace-nowrap shrink-0"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span>ลบเดือนนี้</span>
+              <span>ลบวันนี้</span>
             </button>
           )}
         </div>

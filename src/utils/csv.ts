@@ -62,7 +62,7 @@ export function exportMonthlySnapshotCsv(snapshot: MonthlySnapshot, catalog: Cat
   lines.push(['', '', '', '', ''].join(','));
   lines.push(['ข้อมูล ณ วันที่', snapshot.asOfDate, '', '', ''].map(escapeCsvCell).join(','));
 
-  triggerCsvDownload(`stock-rd-${snapshot.monthKey}.csv`, lines);
+  triggerCsvDownload(`stock-rd-${snapshot.asOfDate || snapshot.monthKey}.csv`, lines);
 }
 
 /**
@@ -197,7 +197,9 @@ export function parseMonthlyStockCsv(
     return { error: 'ไฟล์ CSV มีข้อมูลไม่เพียงพอ กรุณาตรวจสอบรูปแบบไฟล์' };
   }
 
-  let asOfDate = `${fallbackMonthKey}-01`;
+  let asOfDate = /^\d{4}-\d{2}-\d{2}$/.test(fallbackMonthKey)
+    ? fallbackMonthKey
+    : `${fallbackMonthKey.slice(0, 7)}-01`;
   let currentCategory = 'ทั่วไป';
   const rows: Record<string, MonthlyEntryRow> = {};
   const newCatalogItems: CatalogItem[] = [];
