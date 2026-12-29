@@ -14,6 +14,7 @@ import {
   LogOut,
   RefreshCw,
   Smartphone,
+  Sparkles,
   Unlink,
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -40,6 +41,7 @@ import {
   extractSpreadsheetId,
   fetchMetadataViaAppsScript,
   fetchSpreadsheetMetadata,
+  formatSheetViaAppsScript,
   isValidAppsScriptUrl,
   readMonthFromSheet,
   readMonthViaAppsScript,
@@ -396,6 +398,42 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
     }
   };
 
+  const handleFormatSelectedSheet = async () => {
+    if (!sheetsConfig || !isAppsScriptConnected || !sheetsConfig.appsScriptUrl) return;
+    const tabTitle = sheetsConfig.selectedSheetTitle || metadata?.sheets[0]?.title || '';
+    if (!tabTitle) {
+      onNotify('กรุณาเลือกแท็บที่ต้องการจัดรูปแบบก่อน', 'warning');
+      return;
+    }
+
+    setBusyAction('format');
+    setApiError(null);
+    try {
+      const updatedMeta = await formatSheetViaAppsScript(
+        sheetsConfig.appsScriptUrl,
+        tabTitle
+      );
+      setMetadata(updatedMeta);
+      onNotify(
+        `จัดรูปแบบแท็บ "${tabTitle}" ให้ดูง่ายเรียบร้อยแล้ว (ข้อมูลเดิมไม่เปลี่ยนแปลง)`,
+        'success'
+      );
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (rawMsg.includes('ไม่รู้จักคำสั่ง') && rawMsg.includes('format')) {
+        const upgradeMsg =
+          'โค้ด Apps Script ในไฟล์ Google Sheets ยังเป็นเวอร์ชันเก่า กรุณากด “ดูโค้ด / วิธีตั้งค่า” → คัดลอกโค้ดใหม่ไปวางทับใน รหัส.gs → บันทึก → จัดการการทำให้ใช้งานได้ → แก้ไข → เลือก “เวอร์ชันใหม่” → ทำให้ใช้งานได้ (ใช้ลิงก์เดิม)';
+        setApiError(upgradeMsg);
+        setShowScriptCode(true);
+        onNotify(upgradeMsg, 'warning');
+      } else {
+        handleError(err, 'ไม่สามารถจัดรูปแบบแท็บได้');
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleWriteSelectedDate = (targetMode: 'selectedTab' | 'dateTab') => {
     if (!sheetsConfig || (!isAppsScriptConnected && !accessToken)) return;
     const snap = snapshots[selectedMonthKey];
@@ -633,17 +671,35 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={isLoadingMeta}
-            onClick={handleRefreshMeta}
-            className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:self-auto whitespace-nowrap"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isLoadingMeta ? 'animate-spin' : ''}`}
-            />
-            <span>รีเฟรชรายชื่อแท็บ</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {isAppsScriptConnected && (
+              <button
+                type="button"
+                disabled={busyAction !== null || !sheetsConfig.selectedSheetTitle}
+                onClick={handleFormatSelectedSheet}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F4C81]/25 bg-[#EFF5FB] px-3 py-1.5 text-xs font-medium text-[#0F4C81] hover:bg-[#E1EEF9] disabled:opacity-50 whitespace-nowrap"
+              >
+                {busyAction === 'format' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>จัดรูปแบบแท็บนี้</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={isLoadingMeta}
+              onClick={handleRefreshMeta}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isLoadingMeta ? 'animate-spin' : ''}`}
+              />
+              <span>รีเฟรชรายชื่อแท็บ</span>
+            </button>
+          </div>
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -949,6 +1005,12 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
                     และอนุญาตสิทธิ์ จากนั้นคัดลอก <span className="font-semibold text-slate-900">URL เว็บแอป</span> (ลงท้ายด้วย <code className="font-mono">/exec</code>) มาวางด้านล่าง
                   </li>
                 </ol>
+
+                <p className="mt-2.5 rounded-lg border border-[#0F4C81]/15 bg-[#EFF5FB]/70 px-3 py-2 text-xs leading-relaxed text-[#0F4C81]">
+                  หากเคยเชื่อมต่อแล้ว: นำโค้ดนี้ไปวางทับใน <span className="font-semibold">รหัส.gs</span> → บันทึก → กด{' '}
+                  <span className="font-semibold">จัดการการทำให้ใช้งานได้ → แก้ไข (ไอคอนดินสอ) → เวอร์ชันใหม่ → ทำให้ใช้งานได้</span>{' '}
+                  เพื่อเปิดใช้การจัดรูปแบบตารางอัตโนมัติ (ใช้ลิงก์เดิมได้ทันที)
+                </p>
 
                 <pre className="mt-3 max-h-40 overflow-auto rounded-lg border border-slate-200 bg-white p-3 font-mono text-[11px] leading-relaxed text-slate-700">
                   {APPS_SCRIPT_CODE}

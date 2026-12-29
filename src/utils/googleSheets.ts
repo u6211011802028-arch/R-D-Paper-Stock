@@ -51,8 +51,9 @@ export function isValidAppsScriptUrl(input: string): boolean {
  * Ready-to-paste Google Apps Script bound to the user's Google Sheet.
  * Enables direct read/write without OAuth popups or Firebase domain setup.
  */
-export const APPS_SCRIPT_CODE = `// โค้ดเชื่อมต่อสต๊อกกระดาษ R&D กับ Google Sheets (ไม่ต้องล็อคอิน)
+export const APPS_SCRIPT_CODE = `// โค้ดเชื่อมต่อสต๊อกกระดาษ R&D กับ Google Sheets (ไม่ต้องล็อคอิน + จัดรูปแบบตารางอัตโนมัติ)
 // วิธีใช้: วางโค้ดนี้ใน Extensions -> Apps Script -> บันทึก -> Deploy -> New deployment -> Web app
+// (หากเคย Deploy แล้ว: กดจัดการการทำให้ใช้งานได้ -> แก้ไข -> เลือก "เวอร์ชันใหม่" -> ทำให้ใช้งานได้ เพื่อใช้ลิงก์เดิม)
 // ตั้งค่า Execute as: Me และ Who has access: Anyone แล้วคัดลอกลิงก์ Web app URL (/exec) มาวางในแอป
 
 function doGet(e) {
@@ -97,6 +98,8 @@ function doPost(e) {
       if (!sheet) {
         sheet = ss.insertSheet(tabTitle);
       }
+      var existingFilter = sheet.getFilter();
+      if (existingFilter) existingFilter.remove();
       sheet.clearContents();
       if (values.length > 0) {
         var maxCols = 1;
@@ -109,7 +112,19 @@ function doPost(e) {
           return copy;
         });
         sheet.getRange(1, 1, normalized.length, maxCols).setValues(normalized);
+        SpreadsheetApp.flush();
+        formatStockSheet(sheet, payload.format || '');
       }
+      return jsonResponse(buildMetaResponse(ss));
+    }
+
+    if (action === 'format') {
+      var targetTitle = String(payload.sheetTitle || '').trim();
+      var targetSheet = targetTitle ? ss.getSheetByName(targetTitle) : ss.getSheets()[0];
+      if (!targetSheet) {
+        return jsonResponse({ ok: false, error: 'ไม่พบแท็บ "' + targetTitle + '"' });
+      }
+      formatStockSheet(targetSheet, payload.format || '');
       return jsonResponse(buildMetaResponse(ss));
     }
 
@@ -117,6 +132,390 @@ function doPost(e) {
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err && err.message || err) });
   }
+}
+
+function formatStockSheet(sheet, formatHint) {
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow === 0 || lastCol === 0) return;
+
+  var sampleCols = Math.min(Math.max(lastCol, 5), 10);
+  var sampleRows = Math.min(lastRow, 3);
+  var sample = sheet.getRange(1, 1, sampleRows, sampleCols).getDisplayValues();
+  var firstRowJoined = (sample[0] || []).join(' ');
+  var isHistory = formatHint === 'history' || (
+    formatHint !== 'daily' &&
+    lastCol >= 7 &&
+    (firstRowJoined.indexOf('เดือน') !== -1 || firstRowJoined.indexOf('หมวดหมู่') !== -1)
+  );
+
+  if (isHistory) {
+    formatHistorySheet(sheet, lastRow);
+  } else {
+    formatDailyStockSheet(sheet, lastRow, Math.max(lastCol, 5));
+  }
+}
+
+function formatDailyStockSheet(sheet, lastRow, rawLastCol) {
+  var numCols = 5;
+  var maxCols = sheet.getMaxColumns();
+  if (maxCols < numCols) {
+    sheet.insertColumnsAfter(maxCols, numCols - maxCols);
+  }
+
+  var existingFilter = sheet.getFilter();
+  if (existingFilter) existingFilter.remove();
+
+  var cleanCols = Math.min(Math.max(rawLastCol, numCols), sheet.getMaxColumns());
+  var cleanRange = sheet.getRange(1, 1, lastRow, cleanCols);
+  cleanRange.breakApart();
+  cleanRange.clearFormat();
+  sheet.clearConditionalFormatRules();
+
+  var fullRange = sheet.getRange(1, 1, lastRow, numCols);
+  var rawValues = fullRange.getValues();
+  var dispValues = fullRange.getDisplayValues();
+
+  // Detect title & header rows safely (supports tabs with or without row 1 title)
+  var row0A = String(dispValues[0][0] || '').trim();
+  var row1A = lastRow > 1 ? String(dispValues[1][0] || '').trim() : '';
+  var headerRowIdx = 1;
+  var titleRowIdx = 0;
+  if (row0A.indexOf('รหัส') !== -1) {
+    titleRowIdx = -1;
+    headerRowIdx = 0;
+  } else if (row1A.indexOf('รหัส') !== -1) {
+    titleRowIdx = 0;
+    headerRowIdx = 1;
+  }
+
+  var bg = [];
+  var fc = [];
+  var fw = [];
+  var fs = [];
+  var ha = [];
+  var nf = [];
+
+  for (var r = 0; r < lastRow; r++) {
+    bg.push(['#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']);
+    fc.push(['#0F172A', '#0F172A', '#0F172A', '#0F172A', '#334155']);
+    fw.push(['normal', 'normal', 'normal', 'normal', 'normal']);
+    fs.push([10, 10, 10, 10, 9]);
+    ha.push(['left', 'right', 'right', 'right', 'left']);
+    nf.push(['@', '#,##0', '#,##0', '#,##0', '@']);
+  }
+
+  var mergeRows = [];
+  var footerMergeRows = [];
+  var totalRowIdx = -1;
+  var firstItemRowIdx = -1;
+  var lastItemRowIdx = -1;
+  var zebraIdx = 0;
+
+  for (var i = 0; i < lastRow; i++) {
+    var colA = String(dispValues[i][0] || '').trim();
+    var colB = String(dispValues[i][1] || '').trim();
+    var colC = String(dispValues[i][2] || '').trim();
+    var colD = String(dispValues[i][3] || '').trim();
+    var colE = String(dispValues[i][4] || '').trim();
+    var allEmpty = !colA && !colB && !colC && !colD && !colE;
+
+    if (i === titleRowIdx) {
+      for (var c0 = 0; c0 < numCols; c0++) {
+        bg[i][c0] = '#0F4C81';
+        fc[i][c0] = '#FFFFFF';
+        fw[i][c0] = 'bold';
+        fs[i][c0] = 14;
+        ha[i][c0] = 'center';
+        nf[i][c0] = '@';
+      }
+      mergeRows.push(i + 1);
+      continue;
+    }
+
+    if (i === headerRowIdx) {
+      for (var c1 = 0; c1 < numCols; c1++) {
+        bg[i][c1] = '#1E4F7A';
+        fc[i][c1] = '#FFFFFF';
+        fw[i][c1] = 'bold';
+        fs[i][c1] = 11;
+        ha[i][c1] = (c1 === 0 || c1 === 4) ? 'left' : 'center';
+        nf[i][c1] = '@';
+      }
+      continue;
+    }
+
+    if (allEmpty) {
+      nf[i] = ['@', '@', '@', '@', '@'];
+      continue;
+    }
+
+    if (colA.indexOf('รวมทั้งสิ้น') !== -1 || colA === 'รวมทั้งหมด' || colA === 'รวม') {
+      totalRowIdx = i;
+      for (var c2 = 0; c2 < numCols; c2++) {
+        bg[i][c2] = '#E2E8F0';
+        fc[i][c2] = '#0F172A';
+        fw[i][c2] = 'bold';
+        fs[i][c2] = 11;
+        ha[i][c2] = c2 === 0 ? 'left' : (c2 === 4 ? 'left' : 'right');
+      }
+      continue;
+    }
+
+    if (colA.indexOf('ข้อมูล ณ วันที่') !== -1 || colA.indexOf('วันที่') === 0) {
+      for (var c3 = 0; c3 < numCols; c3++) {
+        bg[i][c3] = '#F1F5F9';
+        fc[i][c3] = c3 === 1 ? '#0F4C81' : '#475569';
+        fw[i][c3] = 'bold';
+        fs[i][c3] = 10;
+        ha[i][c3] = 'left';
+        nf[i][c3] = c3 === 1 ? 'dd-mm-yyyy' : '@';
+      }
+      footerMergeRows.push(i + 1);
+      continue;
+    }
+
+    // Category banner row (only col A has text)
+    if (colA && !colB && !colC && !colD && !colE) {
+      for (var c4 = 0; c4 < numCols; c4++) {
+        bg[i][c4] = '#EFF5FB';
+        fc[i][c4] = '#0F4C81';
+        fw[i][c4] = 'bold';
+        fs[i][c4] = 10;
+        ha[i][c4] = 'left';
+        nf[i][c4] = '@';
+      }
+      mergeRows.push(i + 1);
+      zebraIdx = 0;
+      continue;
+    }
+
+    // Regular stock item row
+    if (firstItemRowIdx === -1) firstItemRowIdx = i;
+    lastItemRowIdx = i;
+    var rowFill = (zebraIdx % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
+    zebraIdx++;
+    for (var c5 = 0; c5 < numCols; c5++) {
+      bg[i][c5] = rowFill;
+    }
+    fw[i][3] = 'bold';
+    fs[i][4] = 9;
+
+    // Emphasize low/zero remaining and orders statically in case viewer doesn't trigger CF
+    var remVal = parseNumericCell(rawValues[i][1], dispValues[i][1]);
+    var ordVal = parseNumericCell(rawValues[i][2], dispValues[i][2]);
+    if (remVal !== null) {
+      if (remVal === 0) {
+        bg[i][1] = '#FEE2E2';
+        fc[i][1] = '#B91C1C';
+        fw[i][1] = 'bold';
+      } else if (remVal > 0 && remVal <= 2) {
+        bg[i][1] = '#FEF3C7';
+        fc[i][1] = '#92400E';
+        fw[i][1] = 'bold';
+      }
+    }
+    if (ordVal !== null && ordVal > 0) {
+      bg[i][2] = '#E0F2FE';
+      fc[i][2] = '#0F4C81';
+      fw[i][2] = 'bold';
+    }
+  }
+
+  fullRange
+    .setFontFamily('Sarabun')
+    .setVerticalAlignment('middle')
+    .setBackgrounds(bg)
+    .setFontColors(fc)
+    .setFontWeights(fw)
+    .setFontSizes(fs)
+    .setHorizontalAlignments(ha)
+    .setNumberFormats(nf);
+
+  // Wrap notes column
+  sheet.getRange(1, 5, lastRow, 1).setWrap(true);
+
+  // Apply merges for title, categories, and date footer value
+  for (var m = 0; m < mergeRows.length; m++) {
+    sheet.getRange(mergeRows[m], 1, 1, numCols).merge();
+  }
+  for (var fm = 0; fm < footerMergeRows.length; fm++) {
+    sheet.getRange(footerMergeRows[fm], 2, 1, numCols - 1).merge();
+  }
+
+  // Borders: crisp light grid on main table
+  var tableStartRow = (titleRowIdx >= 0 ? titleRowIdx : headerRowIdx) + 1;
+  var tableEndRow = totalRowIdx >= 0 ? totalRowIdx + 1 : lastRow;
+  if (tableEndRow >= tableStartRow) {
+    sheet.getRange(tableStartRow, 1, tableEndRow - tableStartRow + 1, numCols).setBorder(
+      true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID
+    );
+  }
+  if (totalRowIdx >= 0) {
+    sheet.getRange(totalRowIdx + 1, 1, 1, numCols).setBorder(
+      true, null, true, null, null, null, '#0F4C81', SpreadsheetApp.BorderStyle.SOLID
+    );
+  }
+  for (var fr = 0; fr < footerMergeRows.length; fr++) {
+    sheet.getRange(footerMergeRows[fr], 1, 1, numCols).setBorder(
+      true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID
+    );
+  }
+
+  // Live conditional formatting so manual edits in Sheets auto-highlight
+  if (firstItemRowIdx >= 0 && lastItemRowIdx >= firstItemRowIdx) {
+    var cfStart = firstItemRowIdx + 1;
+    var cfRows = lastItemRowIdx - firstItemRowIdx + 1;
+    var remRange = sheet.getRange(cfStart, 2, cfRows, 1);
+    var ordRange = sheet.getRange(cfStart, 3, cfRows, 1);
+    var rules = [
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=AND(ISNUMBER(B' + cfStart + '),B' + cfStart + '=0)')
+        .setBackground('#FEE2E2')
+        .setFontColor('#B91C1C')
+        .setBold(true)
+        .setRanges([remRange])
+        .build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=AND(ISNUMBER(B' + cfStart + '),B' + cfStart + '>0,B' + cfStart + '<=2)')
+        .setBackground('#FEF3C7')
+        .setFontColor('#92400E')
+        .setBold(true)
+        .setRanges([remRange])
+        .build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=AND(ISNUMBER(C' + cfStart + '),C' + cfStart + '>0)')
+        .setBackground('#E0F2FE')
+        .setFontColor('#0F4C81')
+        .setBold(true)
+        .setRanges([ordRange])
+        .build()
+    ];
+    sheet.setConditionalFormatRules(rules);
+  }
+
+  // Freeze title + header rows & comfortable dimensions
+  sheet.setFrozenRows(headerRowIdx + 1);
+  if (titleRowIdx >= 0) sheet.setRowHeight(titleRowIdx + 1, 38);
+  sheet.setRowHeight(headerRowIdx + 1, 32);
+  for (var rh = headerRowIdx + 2; rh <= lastRow; rh++) {
+    var idx0 = rh - 1;
+    if (mergeRows.indexOf(rh) !== -1) {
+      sheet.setRowHeight(rh, 28);
+    } else if (idx0 === totalRowIdx) {
+      sheet.setRowHeight(rh, 30);
+    } else if (footerMergeRows.indexOf(rh) !== -1) {
+      sheet.setRowHeight(rh, 26);
+    } else {
+      sheet.setRowHeight(rh, 25);
+    }
+  }
+
+  var widths = [255, 105, 105, 105, 280];
+  for (var w = 0; w < widths.length; w++) {
+    sheet.setColumnWidth(w + 1, widths[w]);
+  }
+  sheet.setTabColor('#0F4C81');
+}
+
+function formatHistorySheet(sheet, lastRow) {
+  var numCols = 10;
+  var maxCols = sheet.getMaxColumns();
+  if (maxCols < numCols) {
+    sheet.insertColumnsAfter(maxCols, numCols - maxCols);
+  }
+
+  var existingFilter = sheet.getFilter();
+  if (existingFilter) existingFilter.remove();
+
+  var fullRange = sheet.getRange(1, 1, lastRow, numCols);
+  fullRange.breakApart();
+  fullRange.clearFormat();
+  sheet.clearConditionalFormatRules();
+
+  var bg = [];
+  var fc = [];
+  var fw = [];
+  var fs = [];
+  var ha = [];
+  var nf = [];
+
+  for (var r = 0; r < lastRow; r++) {
+    if (r === 0) {
+      bg.push(['#0F4C81', '#0F4C81', '#0F4C81', '#0F4C81', '#0F4C81', '#0F4C81', '#0F4C81', '#0F4C81', '#0F4C81', '#0F4C81']);
+      fc.push(['#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']);
+      fw.push(['bold', 'bold', 'bold', 'bold', 'bold', 'bold', 'bold', 'bold', 'bold', 'bold']);
+      fs.push([11, 11, 11, 11, 11, 11, 11, 11, 11, 11]);
+      ha.push(['center', 'center', 'left', 'left', 'left', 'center', 'center', 'center', 'center', 'left']);
+      nf.push(['@', '@', '@', '@', '@', '@', '@', '@', '@', '@']);
+    } else {
+      var fill = (r % 2 === 0) ? '#F8FAFC' : '#FFFFFF';
+      bg.push([fill, fill, fill, fill, fill, fill, fill, fill, fill, fill]);
+      fc.push(['#334155', '#0F4C81', '#0F4C81', '#0F172A', '#334155', '#475569', '#0F172A', '#0F172A', '#0F172A', '#334155']);
+      fw.push(['normal', 'normal', 'normal', 'bold', 'normal', 'normal', 'normal', 'normal', 'bold', 'normal']);
+      fs.push([10, 10, 10, 10, 10, 10, 10, 10, 10, 9]);
+      ha.push(['center', 'center', 'left', 'left', 'left', 'center', 'right', 'right', 'right', 'left']);
+      nf.push(['@', 'dd-mm-yyyy', '@', '@', '@', '@', '#,##0', '#,##0', '#,##0', '@']);
+    }
+  }
+
+  fullRange
+    .setFontFamily('Sarabun')
+    .setVerticalAlignment('middle')
+    .setBackgrounds(bg)
+    .setFontColors(fc)
+    .setFontWeights(fw)
+    .setFontSizes(fs)
+    .setHorizontalAlignments(ha)
+    .setNumberFormats(nf)
+    .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+
+  sheet.getRange(1, 10, lastRow, 1).setWrap(true);
+  sheet.getRange(1, 1, lastRow, numCols).createFilter();
+  sheet.setFrozenRows(1);
+  sheet.setRowHeight(1, 32);
+
+  if (lastRow >= 2) {
+    var remRange = sheet.getRange(2, 7, lastRow - 1, 1);
+    var ordRange = sheet.getRange(2, 8, lastRow - 1, 1);
+    sheet.setConditionalFormatRules([
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=AND(ISNUMBER(G2),G2=0)')
+        .setBackground('#FEE2E2')
+        .setFontColor('#B91C1C')
+        .setBold(true)
+        .setRanges([remRange])
+        .build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=AND(ISNUMBER(G2),G2>0,G2<=2)')
+        .setBackground('#FEF3C7')
+        .setFontColor('#92400E')
+        .setBold(true)
+        .setRanges([remRange])
+        .build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied('=AND(ISNUMBER(H2),H2>0)')
+        .setBackground('#E0F2FE')
+        .setFontColor('#0F4C81')
+        .setBold(true)
+        .setRanges([ordRange])
+        .build()
+    ]);
+  }
+
+  var widths = [95, 115, 155, 185, 260, 80, 90, 90, 90, 240];
+  for (var w = 0; w < widths.length; w++) {
+    sheet.setColumnWidth(w + 1, widths[w]);
+  }
+  sheet.setTabColor('#0E7490');
+}
+
+function parseNumericCell(raw, disp) {
+  if (typeof raw === 'number' && !isNaN(raw)) return raw;
+  var cleaned = String(disp || '').replace(/,/g, '').trim();
+  if (!cleaned || !/^-?\\d+(\\.\\d+)?$/.test(cleaned)) return null;
+  var num = Number(cleaned);
+  return isNaN(num) ? null : num;
 }
 
 function buildMetaResponse(ss) {
@@ -663,7 +1062,12 @@ export async function writeMonthViaAppsScript(
   }>(scriptUrl.trim(), {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: 'write', sheetTitle: tabTitle, values }),
+    body: JSON.stringify({
+      action: 'write',
+      sheetTitle: tabTitle,
+      format: 'daily',
+      values,
+    }),
   });
 
   return {
@@ -691,7 +1095,37 @@ export async function writeAllMonthsViaAppsScript(
   }>(scriptUrl.trim(), {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: 'write', sheetTitle: tabTitle, values }),
+    body: JSON.stringify({
+      action: 'write',
+      sheetTitle: tabTitle,
+      format: 'history',
+      values,
+    }),
+  });
+
+  return {
+    spreadsheetId: data.spreadsheetId,
+    title: data.title || 'Google Sheets',
+    spreadsheetUrl:
+      data.spreadsheetUrl ||
+      `https://docs.google.com/spreadsheets/d/${data.spreadsheetId}/edit`,
+    sheets: Array.isArray(data.sheets) ? data.sheets : [],
+  };
+}
+
+export async function formatSheetViaAppsScript(
+  scriptUrl: string,
+  tabTitle: string
+): Promise<SpreadsheetMetadata> {
+  const data = await appsScriptRequest<{
+    spreadsheetId: string;
+    title: string;
+    spreadsheetUrl: string;
+    sheets: SheetTabMeta[];
+  }>(scriptUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'format', sheetTitle: tabTitle }),
   });
 
   return {

@@ -122,7 +122,6 @@ export const EntryView: React.FC<EntryViewProps> = ({
   sheetsConfig,
   onUpdateSheetsConfig,
   onAuthExpired,
-  onOpenSheetsView,
 }) => {
   const selectedDateKey = normalizeDateKey(selectedMonthKey);
   const sortedDateKeys = useMemo(() => getSortedMonthKeys(snapshots), [snapshots]);
@@ -293,7 +292,7 @@ export const EntryView: React.FC<EntryViewProps> = ({
     );
   };
 
-  const executeSave = () => {
+  const buildSnapshotForSave = (): MonthlySnapshot => {
     const saveDate = asOfDate || selectedDateKey;
     const cleanRows: Record<string, MonthlyEntryRow> = {};
     for (const item of editableCatalog) {
@@ -306,37 +305,139 @@ export const EntryView: React.FC<EntryViewProps> = ({
       };
     }
 
-    const snapshot: MonthlySnapshot = {
+    return {
       monthKey: saveDate.slice(0, 7),
       asOfDate: saveDate,
       updatedAt: new Date().toISOString(),
       rows: cleanRows,
     };
+  };
 
-    onSaveSnapshot(snapshot);
-    if (saveDate !== selectedDateKey) {
-      onChangeMonthKey(saveDate);
+  const canUseAppsScript = Boolean(sheetsConfig?.appsScriptUrl);
+  const canUseOAuth = Boolean(accessToken && sheetsConfig?.spreadsheetId);
+  const isSheetsConnected = Boolean(sheetsConfig && (canUseAppsScript || canUseOAuth));
+
+  const executeUnifiedSave = async () => {
+    const snapshot = buildSnapshotForSave();
+    const saveDate = snapshot.asOfDate;
+
+    // If Google Sheets isn't connected, just save locally
+    if (!sheetsConfig || !isSheetsConnected) {
+      onSaveSnapshot(snapshot);
+      if (saveDate !== selectedDateKey) {
+        onChangeMonthKey(saveDate);
+      }
+      setIsDirty(false);
+      return;
     }
-    setIsDirty(false);
+
+    const useAppsScript =
+      canUseAppsScript && (sheetsConfig.mode === 'appsScript' || !canUseOAuth);
+    // Always store each saved date in its own DD-MM-YYYY tab so earlier dates are never overwritten
+    const tabTitle = formatDateDmy(saveDate);
+
+    setIsPushingSheet(true);
+    try {
+      const updatedMeta =
+        useAppsScript && sheetsConfig.appsScriptUrl
+          ? await writeMonthViaAppsScript(
+              sheetsConfig.appsScriptUrl,
+              tabTitle,
+              snapshot,
+              catalog
+            )
+          : await writeMonthToSheet(
+              sheetsConfig.spreadsheetId,
+              tabTitle,
+              snapshot,
+              catalog,
+              accessToken as string
+            );
+      onSaveSnapshot(snapshot);
+      if (saveDate !== selectedDateKey) {
+        onChangeMonthKey(saveDate);
+      }
+      setIsDirty(false);
+      onUpdateSheetsConfig?.({
+        ...sheetsConfig,
+        spreadsheetId: updatedMeta.spreadsheetId || sheetsConfig.spreadsheetId,
+        spreadsheetTitle: updatedMeta.title || sheetsConfig.spreadsheetTitle,
+        spreadsheetUrl: updatedMeta.spreadsheetUrl || sheetsConfig.spreadsheetUrl,
+        selectedSheetTitle: tabTitle,
+        lastSyncedAt: new Date().toISOString(),
+      });
+      onNotify(
+        `บันทึกวันที่ ${formatThaiDate(saveDate)} และส่งเข้า Google Sheets (แท็บ "${tabTitle}") เรียบร้อยแล้ว`,
+        'success'
+      );
+    } catch (err) {
+      // Always keep local data safe even if Google Sheets is temporarily unreachable
+      onSaveSnapshot(snapshot);
+      if (saveDate !== selectedDateKey) {
+        onChangeMonthKey(saveDate);
+      }
+      setIsDirty(false);
+      if (err instanceof SheetsApiError && err.status === 401) {
+        onAuthExpired?.();
+        onNotify(
+          'บันทึกในเครื่องแล้ว แต่เซสชัน Google หมดอายุ กรุณาเข้าสู่ระบบใหม่เพื่อส่งเข้า Sheets',
+          'warning'
+        );
+      } else {
+        onNotify(
+          `บันทึกในเครื่องแล้ว แต่ส่งเข้า Google Sheets ไม่สำเร็จ: ${
+            err instanceof Error ? err.message : 'กรุณาลองอีกครั้ง'
+          }`,
+          'warning'
+        );
+      }
+    } finally {
+      setIsPushingSheet(false);
+    }
   };
 
   const handleSaveClick = () => {
+    const saveDate = asOfDate || selectedDateKey;
+    const tabTitle = formatDateDmy(saveDate);
+
+    if (isSheetsConnected && sheetsConfig) {
+      onRequestConfirm({
+        open: true,
+        title: existingSnapshot
+          ? `บันทึกทับวันที่ ${formatThaiDate(saveDate)} และส่งเข้า Google Sheets?`
+          : `บันทึกวันที่ ${formatThaiDate(saveDate)} และส่งเข้า Google Sheets?`,
+        description: existingSnapshot
+          ? `ระบบจะแทนที่ข้อมูลเดิมของวันที่ ${formatThaiDate(saveDate)} ทั้งในแอปและแท็บ "${tabTitle}" ของไฟล์ "${sheetsConfig.spreadsheetTitle}" (ไม่ทับแท็บวันอื่น)`
+          : `ระบบจะบันทึกข้อมูลลงในแอปและสร้าง/อัปเดตแท็บ "${tabTitle}" ในไฟล์ "${sheetsConfig.spreadsheetTitle}" แยกตามวันที่โดยไม่ทับวันอื่น`,
+        details: [
+          `ไฟล์ Sheets: ${sheetsConfig.spreadsheetTitle}`,
+          `แท็บปลายทาง: ${tabTitle} (แยกตามวันที่)`,
+          `ข้อมูล ณ วันที่: ${formatThaiDate(saveDate)}`,
+          `จำนวนรายการ: ${editableCatalog.length} รายการ`,
+          `คงเหลือรวม ${summary.remaining} · สั่งเพิ่มรวม ${summary.orderMore} · รวม ${summary.total}`,
+        ],
+        confirmLabel: existingSnapshot ? 'ยืนยันบันทึกทับและส่ง Sheets' : 'ยืนยันบันทึกและส่ง Sheets',
+        onConfirm: executeUnifiedSave,
+      });
+      return;
+    }
+
     if (existingSnapshot) {
       onRequestConfirm({
         open: true,
-        title: `บันทึกทับข้อมูลวันที่ ${formatThaiDate(asOfDate)}?`,
+        title: `บันทึกทับข้อมูลวันที่ ${formatThaiDate(saveDate)}?`,
         description:
           'วันที่นี้มีข้อมูลบันทึกไว้อยู่แล้ว การบันทึกจะแทนที่ตัวเลขและหมายเหตุเดิมของวันนี้',
         details: [
-          `ข้อมูล ณ วันที่: ${formatThaiDate(asOfDate)}`,
+          `ข้อมูล ณ วันที่: ${formatThaiDate(saveDate)}`,
           `จำนวนรายการ: ${editableCatalog.length} รายการ`,
           `คงเหลือรวม ${summary.remaining} · สั่งเพิ่มรวม ${summary.orderMore} · รวม ${summary.total}`,
         ],
         confirmLabel: 'ยืนยันบันทึกทับ',
-        onConfirm: executeSave,
+        onConfirm: executeUnifiedSave,
       });
     } else {
-      executeSave();
+      void executeUnifiedSave();
     }
   };
 
@@ -365,104 +466,6 @@ export const EntryView: React.FC<EntryViewProps> = ({
     };
     exportMonthlySnapshotCsv(tempSnapshot, catalog);
     onNotify(`ส่งออกไฟล์ stock-rd-${formatDateDmy(saveDate)}.csv แล้ว`, 'success');
-  };
-
-  const handleSaveToGoogleSheets = () => {
-    const canUseAppsScript = Boolean(sheetsConfig?.appsScriptUrl);
-    const canUseOAuth = Boolean(accessToken && sheetsConfig?.spreadsheetId);
-
-    if (!sheetsConfig || (!canUseAppsScript && !canUseOAuth)) {
-      onOpenSheetsView?.();
-      return;
-    }
-
-    const useAppsScript =
-      canUseAppsScript && (sheetsConfig.mode === 'appsScript' || !canUseOAuth);
-
-    const saveDate = asOfDate || selectedDateKey;
-    // Always store each saved date in its own DD-MM-YYYY tab so earlier dates are never overwritten
-    const tabTitle = formatDateDmy(saveDate);
-    const cleanRows: Record<string, MonthlyEntryRow> = {};
-    for (const item of editableCatalog) {
-      const row = draftRows[item.id];
-      cleanRows[item.id] = {
-        itemId: item.id,
-        remaining: row ? Math.max(0, Math.floor(Number(row.remaining) || 0)) : 0,
-        orderMore: row ? Math.max(0, Math.floor(Number(row.orderMore) || 0)) : 0,
-        note: (row?.note ?? '').trim(),
-      };
-    }
-
-    const snapshot: MonthlySnapshot = {
-      monthKey: saveDate.slice(0, 7),
-      asOfDate: saveDate,
-      updatedAt: new Date().toISOString(),
-      rows: cleanRows,
-    };
-
-    onRequestConfirm({
-      open: true,
-      title: `บันทึกแยกแท็บ "${tabTitle}" ใน Google Sheets?`,
-      description: `ระบบจะบันทึกข้อมูลลงแท็บวันที่ "${tabTitle}" ของไฟล์ "${sheetsConfig.spreadsheetTitle}" (หากยังไม่มีแท็บนี้จะสร้างใหม่ให้โดยไม่ทับข้อมูลวันอื่น)`,
-      details: [
-        `ไฟล์: ${sheetsConfig.spreadsheetTitle}`,
-        `แท็บปลายทาง: ${tabTitle} (แยกตามวันที่)`,
-        `ข้อมูล ณ วันที่: ${formatThaiDate(snapshot.asOfDate)}`,
-        `คงเหลือรวม ${summary.remaining} · สั่งเพิ่มรวม ${summary.orderMore} · รวม ${summary.total}`,
-      ],
-      confirmLabel: 'ยืนยันบันทึกเข้า Google Sheets',
-      onConfirm: async () => {
-        setIsPushingSheet(true);
-        try {
-          const updatedMeta =
-            useAppsScript && sheetsConfig.appsScriptUrl
-              ? await writeMonthViaAppsScript(
-                  sheetsConfig.appsScriptUrl,
-                  tabTitle,
-                  snapshot,
-                  catalog
-                )
-              : await writeMonthToSheet(
-                  sheetsConfig.spreadsheetId,
-                  tabTitle,
-                  snapshot,
-                  catalog,
-                  accessToken as string
-                );
-          onSaveSnapshot(snapshot);
-          if (saveDate !== selectedDateKey) {
-            onChangeMonthKey(saveDate);
-          }
-          setIsDirty(false);
-          onUpdateSheetsConfig?.({
-            ...sheetsConfig,
-            spreadsheetId: updatedMeta.spreadsheetId || sheetsConfig.spreadsheetId,
-            spreadsheetTitle: updatedMeta.title || sheetsConfig.spreadsheetTitle,
-            spreadsheetUrl: updatedMeta.spreadsheetUrl || sheetsConfig.spreadsheetUrl,
-            selectedSheetTitle: tabTitle,
-            lastSyncedAt: new Date().toISOString(),
-          });
-          onNotify(
-            `บันทึกข้อมูลลง Google Sheets (แท็บ "${tabTitle}") เรียบร้อยแล้ว`,
-            'success'
-          );
-        } catch (err) {
-          if (err instanceof SheetsApiError && err.status === 401) {
-            onAuthExpired?.();
-            onNotify('เซสชัน Google หมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง', 'warning');
-          } else {
-            onNotify(
-              err instanceof Error
-                ? err.message
-                : 'ไม่สามารถบันทึกข้อมูลลง Google Sheets ได้',
-              'error'
-            );
-          }
-        } finally {
-          setIsPushingSheet(false);
-        }
-      },
-    });
   };
 
   const handleCsvFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -599,27 +602,25 @@ export const EntryView: React.FC<EntryViewProps> = ({
           <button
             type="button"
             disabled={isPushingSheet}
-            onClick={handleSaveToGoogleSheets}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+            onClick={handleSaveClick}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#0C3D68] disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {isPushingSheet ? (
               <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
+            ) : isSheetsConnected ? (
               <CloudUpload className="h-4 w-4" />
+            ) : (
+              <Save className="h-4 w-4" />
             )}
             <span>
-              {sheetsConfig?.appsScriptUrl || (accessToken && sheetsConfig?.spreadsheetId)
-                ? 'บันทึกเข้า Sheets'
-                : 'เชื่อมต่อ Sheets'}
+              {isSheetsConnected
+                ? existingSnapshot
+                  ? 'บันทึกทับและส่ง Sheets'
+                  : 'บันทึกและส่ง Sheets'
+                : existingSnapshot
+                  ? 'บันทึกทับวันที่นี้'
+                  : 'บันทึกวันที่นี้'}
             </span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveClick}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#0C3D68] whitespace-nowrap shrink-0"
-          >
-            <Save className="h-4 w-4" />
-            <span>{existingSnapshot ? 'บันทึกทับวันที่นี้' : 'บันทึกวันที่นี้'}</span>
           </button>
         </div>
       </div>
