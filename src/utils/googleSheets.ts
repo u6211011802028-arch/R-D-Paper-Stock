@@ -19,11 +19,15 @@ export interface SpreadsheetMetadata {
   sheets: SheetTabMeta[];
 }
 
+export type SheetsConnectionMode = 'oauth' | 'appsScript';
+
 export interface SavedSheetsConfig {
+  mode?: SheetsConnectionMode;
   spreadsheetId: string;
   spreadsheetTitle: string;
   spreadsheetUrl: string;
   selectedSheetTitle: string;
+  appsScriptUrl?: string;
   lastSyncedAt?: string;
 }
 
@@ -36,21 +40,135 @@ export class SheetsApiError extends Error {
   }
 }
 
+export function isValidAppsScriptUrl(input: string): boolean {
+  const trimmed = input.trim();
+  return /^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec(\?.*)?$/.test(
+    trimmed
+  );
+}
+
+/**
+ * Ready-to-paste Google Apps Script bound to the user's Google Sheet.
+ * Enables direct read/write without OAuth popups or Firebase domain setup.
+ */
+export const APPS_SCRIPT_CODE = `// โค้ดเชื่อมต่อสต๊อกกระดาษ R&D กับ Google Sheets (ไม่ต้องล็อคอิน)
+// วิธีใช้: วางโค้ดนี้ใน Extensions -> Apps Script -> บันทึก -> Deploy -> New deployment -> Web app
+// ตั้งค่า Execute as: Me และ Who has access: Anyone แล้วคัดลอกลิงก์ Web app URL (/exec) มาวางในแอป
+
+function doGet(e) {
+  try {
+    var action = (e && e.parameter && e.parameter.action) || 'meta';
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    if (action === 'read') {
+      var sheetTitle = (e.parameter.sheet || '').trim();
+      var sheet = sheetTitle ? ss.getSheetByName(sheetTitle) : ss.getSheets()[0];
+      if (!sheet) {
+        return jsonResponse({ ok: false, error: 'ไม่พบแท็บ "' + sheetTitle + '"' });
+      }
+      var lastRow = sheet.getLastRow();
+      var lastCol = sheet.getLastColumn();
+      var values = (lastRow > 0 && lastCol > 0)
+        ? sheet.getRange(1, 1, lastRow, Math.min(lastCol, 10)).getDisplayValues()
+        : [];
+      return jsonResponse({ ok: true, sheetTitle: sheet.getName(), values: values });
+    }
+
+    return jsonResponse(buildMetaResponse(ss));
+  } catch (err) {
+    return jsonResponse({ ok: false, error: String(err && err.message || err) });
+  }
+}
+
+function doPost(e) {
+  try {
+    var raw = (e && e.postData && e.postData.contents) || '{}';
+    var payload = JSON.parse(raw);
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var action = payload.action || 'write';
+
+    if (action === 'write') {
+      var tabTitle = String(payload.sheetTitle || '').trim();
+      if (!tabTitle) {
+        return jsonResponse({ ok: false, error: 'กรุณาระบุชื่อแท็บปลายทาง' });
+      }
+      var values = Array.isArray(payload.values) ? payload.values : [];
+      var sheet = ss.getSheetByName(tabTitle);
+      if (!sheet) {
+        sheet = ss.insertSheet(tabTitle);
+      }
+      sheet.clearContents();
+      if (values.length > 0) {
+        var maxCols = 1;
+        for (var i = 0; i < values.length; i++) {
+          if (values[i].length > maxCols) maxCols = values[i].length;
+        }
+        var normalized = values.map(function (row) {
+          var copy = row.slice();
+          while (copy.length < maxCols) copy.push('');
+          return copy;
+        });
+        sheet.getRange(1, 1, normalized.length, maxCols).setValues(normalized);
+      }
+      return jsonResponse(buildMetaResponse(ss));
+    }
+
+    return jsonResponse({ ok: false, error: 'ไม่รู้จักคำสั่ง: ' + action });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: String(err && err.message || err) });
+  }
+}
+
+function buildMetaResponse(ss) {
+  return {
+    ok: true,
+    spreadsheetId: ss.getId(),
+    title: ss.getName(),
+    spreadsheetUrl: ss.getUrl(),
+    sheets: ss.getSheets().map(function (s) {
+      return {
+        sheetId: s.getSheetId(),
+        title: s.getName(),
+        rowCount: s.getMaxRows(),
+        columnCount: s.getMaxColumns()
+      };
+    })
+  };
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+`;
+
 export function loadSheetsConfig(): SavedSheetsConfig | null {
   try {
     const raw = window.localStorage.getItem(SHEETS_CONFIG_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedSheetsConfig>;
-    if (!parsed.spreadsheetId || typeof parsed.spreadsheetId !== 'string') {
+    const hasOAuthId =
+      typeof parsed.spreadsheetId === 'string' && parsed.spreadsheetId.length > 0;
+    const hasScriptUrl =
+      typeof parsed.appsScriptUrl === 'string' &&
+      isValidAppsScriptUrl(parsed.appsScriptUrl);
+
+    if (!hasOAuthId && !hasScriptUrl) {
       return null;
     }
+
     return {
-      spreadsheetId: parsed.spreadsheetId,
+      mode: parsed.mode || (hasScriptUrl ? 'appsScript' : 'oauth'),
+      spreadsheetId: parsed.spreadsheetId || '',
       spreadsheetTitle: parsed.spreadsheetTitle || 'Google Sheets',
       spreadsheetUrl:
         parsed.spreadsheetUrl ||
-        `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/edit`,
+        (parsed.spreadsheetId
+          ? `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/edit`
+          : ''),
       selectedSheetTitle: parsed.selectedSheetTitle || '',
+      appsScriptUrl: hasScriptUrl ? parsed.appsScriptUrl : undefined,
       lastSyncedAt: parsed.lastSyncedAt,
     };
   } catch {
@@ -456,4 +574,158 @@ export async function readMonthFromSheet(
     .join('\r\n');
 
   return parseMonthlyStockCsv(csvText, catalog, fallbackMonthKey);
+}
+
+/**
+ * Apps Script Web App transport (no login / no OAuth required).
+ * Uses text/plain POST body to avoid CORS preflight rejection by Apps Script.
+ */
+async function appsScriptRequest<T>(
+  scriptUrl: string,
+  init?: RequestInit
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(scriptUrl, {
+      ...init,
+      mode: 'cors',
+      credentials: 'omit',
+      redirect: 'follow',
+    });
+  } catch {
+    throw new SheetsApiError(
+      'ไม่สามารถติดต่อลิงก์ Apps Script ได้ (CORS/สิทธิ์เข้าถึง) กรุณาลองกด “ทดสอบเปิดลิงก์” เพื่อดูข้อความจาก Google — มักเกิดจากยังไม่กดอนุญาตสิทธิ์, ใช้ลิงก์ Deployment เก่า, หรือเปิดในเบราว์เซอร์ที่บล็อกการเชื่อมต่อข้ามเว็บ',
+      0
+    );
+  }
+
+  if (!res.ok) {
+    throw new SheetsApiError(
+      `ลิงก์ Apps Script ตอบกลับผิดพลาด (HTTP ${res.status}) กรุณาตรวจสอบการ Deploy และตั้งค่าเป็น “ทุกคน (Anyone)”`,
+      res.status
+    );
+  }
+
+  const text = await res.text();
+  let json: { ok?: boolean; error?: string } & T;
+  try {
+    json = JSON.parse(text) as { ok?: boolean; error?: string } & T;
+  } catch {
+    throw new SheetsApiError(
+      'ลิงก์ Apps Script ไม่ได้ส่งกลับข้อมูลที่ถูกต้อง กรุณาตรวจสอบว่าวางลิงก์ที่ลงท้ายด้วย /exec และเลือกผู้มีสิทธิ์เข้าถึงเป็น “ทุกคน (Anyone)”',
+      res.status
+    );
+  }
+
+  if (json.ok === false) {
+    throw new SheetsApiError(
+      json.error || 'เกิดข้อผิดพลาดใน Google Apps Script',
+      400
+    );
+  }
+
+  return json;
+}
+
+export async function fetchMetadataViaAppsScript(
+  scriptUrl: string
+): Promise<SpreadsheetMetadata> {
+  const url = `${scriptUrl.trim()}${scriptUrl.includes('?') ? '&' : '?'}action=meta&t=${Date.now()}`;
+  const data = await appsScriptRequest<{
+    spreadsheetId: string;
+    title: string;
+    spreadsheetUrl: string;
+    sheets: SheetTabMeta[];
+  }>(url, { method: 'GET' });
+
+  return {
+    spreadsheetId: data.spreadsheetId,
+    title: data.title || 'Google Sheets',
+    spreadsheetUrl:
+      data.spreadsheetUrl ||
+      `https://docs.google.com/spreadsheets/d/${data.spreadsheetId}/edit`,
+    sheets: Array.isArray(data.sheets) ? data.sheets : [],
+  };
+}
+
+export async function writeMonthViaAppsScript(
+  scriptUrl: string,
+  tabTitle: string,
+  snapshot: MonthlySnapshot,
+  catalog: CatalogItem[]
+): Promise<SpreadsheetMetadata> {
+  const values = buildMonthlySheetValues(snapshot, catalog);
+  const data = await appsScriptRequest<{
+    spreadsheetId: string;
+    title: string;
+    spreadsheetUrl: string;
+    sheets: SheetTabMeta[];
+  }>(scriptUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'write', sheetTitle: tabTitle, values }),
+  });
+
+  return {
+    spreadsheetId: data.spreadsheetId,
+    title: data.title || 'Google Sheets',
+    spreadsheetUrl:
+      data.spreadsheetUrl ||
+      `https://docs.google.com/spreadsheets/d/${data.spreadsheetId}/edit`,
+    sheets: Array.isArray(data.sheets) ? data.sheets : [],
+  };
+}
+
+export async function writeAllMonthsViaAppsScript(
+  scriptUrl: string,
+  tabTitle: string,
+  snapshots: Record<string, MonthlySnapshot>,
+  catalog: CatalogItem[]
+): Promise<SpreadsheetMetadata> {
+  const values = buildAllMonthsSheetValues(snapshots, catalog);
+  const data = await appsScriptRequest<{
+    spreadsheetId: string;
+    title: string;
+    spreadsheetUrl: string;
+    sheets: SheetTabMeta[];
+  }>(scriptUrl.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'write', sheetTitle: tabTitle, values }),
+  });
+
+  return {
+    spreadsheetId: data.spreadsheetId,
+    title: data.title || 'Google Sheets',
+    spreadsheetUrl:
+      data.spreadsheetUrl ||
+      `https://docs.google.com/spreadsheets/d/${data.spreadsheetId}/edit`,
+    sheets: Array.isArray(data.sheets) ? data.sheets : [],
+  };
+}
+
+export async function readMonthViaAppsScript(
+  scriptUrl: string,
+  tabTitle: string,
+  catalog: CatalogItem[],
+  fallbackDateKey: string
+): Promise<CsvImportResult | { error: string }> {
+  const sep = scriptUrl.includes('?') ? '&' : '?';
+  const url = `${scriptUrl.trim()}${sep}action=read&sheet=${encodeURIComponent(tabTitle)}&t=${Date.now()}`;
+  const data = await appsScriptRequest<{ values?: string[][] }>(url, {
+    method: 'GET',
+  });
+
+  const rows = data.values ?? [];
+  if (rows.length < 2) {
+    return {
+      error: `แท็บ "${tabTitle}" ยังไม่มีข้อมูลสต๊อกในรูปแบบที่อ่านได้`,
+    };
+  }
+
+  const csvText = rows
+    .map((r) => [0, 1, 2, 3, 4].map((i) => escapeCsvCell(String(r[i] ?? ''))).join(','))
+    .join('\r\n');
+
+  return parseMonthlyStockCsv(csvText, catalog, fallbackDateKey);
 }

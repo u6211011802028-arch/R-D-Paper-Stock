@@ -320,7 +320,7 @@ export function formatDateDmy(dateStr: string): string {
 }
 
 /**
- * Parses YYYY-MM-DD, DD-MM-YYYY, or DD/MM/YYYY (CE or BE > 2400) to canonical YYYY-MM-DD.
+ * Parses YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, DD-MM-YY, or DD/MM/YY (CE or BE) to canonical YYYY-MM-DD.
  */
 export function parseDateToIso(input: string): string | null {
   const trimmed = input.trim();
@@ -335,12 +335,17 @@ export function parseDateToIso(input: string): string | null {
     }
     return null;
   }
-  const dmyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  const dmyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2}|\d{4})$/);
   if (dmyMatch) {
     const d = Number(dmyMatch[1]);
     const m = Number(dmyMatch[2]);
     let y = Number(dmyMatch[3]);
-    if (y > 2400) y -= 543;
+    if (dmyMatch[3].length === 2) {
+      // 2-digit Thai BE (e.g. 69 -> 2569 -> 2026) vs 2-digit CE (e.g. 26 -> 2026)
+      y = y >= 50 ? 2500 + y - 543 : 2000 + y;
+    } else if (y > 2400) {
+      y -= 543;
+    }
     if (y >= 1900 && y <= 2200 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
       return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     }

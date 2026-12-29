@@ -37,6 +37,7 @@ import {
   SavedSheetsConfig,
   SheetsApiError,
   writeMonthToSheet,
+  writeMonthViaAppsScript,
 } from '../utils/googleSheets';
 import { DateInputDmy } from './DateInputDmy';
 import { PurchaseFormModal } from './PurchaseFormModal';
@@ -367,13 +368,20 @@ export const EntryView: React.FC<EntryViewProps> = ({
   };
 
   const handleSaveToGoogleSheets = () => {
-    if (!accessToken || !sheetsConfig) {
+    const canUseAppsScript = Boolean(sheetsConfig?.appsScriptUrl);
+    const canUseOAuth = Boolean(accessToken && sheetsConfig?.spreadsheetId);
+
+    if (!sheetsConfig || (!canUseAppsScript && !canUseOAuth)) {
       onOpenSheetsView?.();
       return;
     }
 
+    const useAppsScript =
+      canUseAppsScript && (sheetsConfig.mode === 'appsScript' || !canUseOAuth);
+
     const saveDate = asOfDate || selectedDateKey;
-    const tabTitle = sheetsConfig.selectedSheetTitle || formatDateDmy(saveDate);
+    // Always store each saved date in its own DD-MM-YYYY tab so earlier dates are never overwritten
+    const tabTitle = formatDateDmy(saveDate);
     const cleanRows: Record<string, MonthlyEntryRow> = {};
     for (const item of editableCatalog) {
       const row = draftRows[item.id];
@@ -394,11 +402,11 @@ export const EntryView: React.FC<EntryViewProps> = ({
 
     onRequestConfirm({
       open: true,
-      title: `บันทึกวันที่ ${formatThaiDate(saveDate)} เข้า Google Sheets?`,
-      description: `ข้อมูลในแท็บ "${tabTitle}" ของไฟล์ "${sheetsConfig.spreadsheetTitle}" จะถูกอัปเดตให้ตรงกับยอดปัจจุบันในตารางนี้`,
+      title: `บันทึกแยกแท็บ "${tabTitle}" ใน Google Sheets?`,
+      description: `ระบบจะบันทึกข้อมูลลงแท็บวันที่ "${tabTitle}" ของไฟล์ "${sheetsConfig.spreadsheetTitle}" (หากยังไม่มีแท็บนี้จะสร้างใหม่ให้โดยไม่ทับข้อมูลวันอื่น)`,
       details: [
         `ไฟล์: ${sheetsConfig.spreadsheetTitle}`,
-        `แท็บปลายทาง: ${tabTitle}`,
+        `แท็บปลายทาง: ${tabTitle} (แยกตามวันที่)`,
         `ข้อมูล ณ วันที่: ${formatThaiDate(snapshot.asOfDate)}`,
         `คงเหลือรวม ${summary.remaining} · สั่งเพิ่มรวม ${summary.orderMore} · รวม ${summary.total}`,
       ],
@@ -406,13 +414,21 @@ export const EntryView: React.FC<EntryViewProps> = ({
       onConfirm: async () => {
         setIsPushingSheet(true);
         try {
-          const updatedMeta = await writeMonthToSheet(
-            sheetsConfig.spreadsheetId,
-            tabTitle,
-            snapshot,
-            catalog,
-            accessToken
-          );
+          const updatedMeta =
+            useAppsScript && sheetsConfig.appsScriptUrl
+              ? await writeMonthViaAppsScript(
+                  sheetsConfig.appsScriptUrl,
+                  tabTitle,
+                  snapshot,
+                  catalog
+                )
+              : await writeMonthToSheet(
+                  sheetsConfig.spreadsheetId,
+                  tabTitle,
+                  snapshot,
+                  catalog,
+                  accessToken as string
+                );
           onSaveSnapshot(snapshot);
           if (saveDate !== selectedDateKey) {
             onChangeMonthKey(saveDate);
@@ -420,7 +436,9 @@ export const EntryView: React.FC<EntryViewProps> = ({
           setIsDirty(false);
           onUpdateSheetsConfig?.({
             ...sheetsConfig,
-            spreadsheetTitle: updatedMeta.title,
+            spreadsheetId: updatedMeta.spreadsheetId || sheetsConfig.spreadsheetId,
+            spreadsheetTitle: updatedMeta.title || sheetsConfig.spreadsheetTitle,
+            spreadsheetUrl: updatedMeta.spreadsheetUrl || sheetsConfig.spreadsheetUrl,
             selectedSheetTitle: tabTitle,
             lastSyncedAt: new Date().toISOString(),
           });
@@ -589,7 +607,11 @@ export const EntryView: React.FC<EntryViewProps> = ({
             ) : (
               <CloudUpload className="h-4 w-4" />
             )}
-            <span>{accessToken && sheetsConfig ? 'บันทึกเข้า Sheets' : 'เชื่อมต่อ Sheets'}</span>
+            <span>
+              {sheetsConfig?.appsScriptUrl || (accessToken && sheetsConfig?.spreadsheetId)
+                ? 'บันทึกเข้า Sheets'
+                : 'เชื่อมต่อ Sheets'}
+            </span>
           </button>
           <button
             type="button"
