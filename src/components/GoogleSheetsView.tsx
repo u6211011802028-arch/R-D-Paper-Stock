@@ -73,6 +73,8 @@ interface GoogleSheetsViewProps {
   onSaveSnapshot: (snapshot: MonthlySnapshot, newCatalogItems?: CatalogItem[]) => void;
   onRequestConfirm: (config: ConfirmModalConfig) => void;
   onNotify: (text: string, tone?: 'success' | 'info' | 'warning' | 'error') => void;
+  isSyncingAll?: boolean;
+  onSyncAllFromSheets?: () => Promise<void>;
 }
 
 export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
@@ -92,6 +94,8 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
   onSaveSnapshot,
   onRequestConfirm,
   onNotify,
+  isSyncingAll = false,
+  onSyncAllFromSheets,
 }) => {
   const sortedMonthKeys = useMemo(() => getSortedMonthKeys(snapshots), [snapshots]);
   const latestMonthKey = sortedMonthKeys[sortedMonthKeys.length - 1] ?? '';
@@ -804,9 +808,25 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             <span>ซิงก์ประวัติทุกวันที่ ({sortedMonthKeys.length})</span>
           </button>
 
+          {onSyncAllFromSheets && (
+            <button
+              type="button"
+              disabled={busyAction !== null || isSyncingAll}
+              onClick={() => void onSyncAllFromSheets()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F4C81]/30 bg-[#EFF5FB] px-3.5 py-2 text-sm font-medium text-[#0F4C81] transition-colors hover:bg-[#E1EEF9] disabled:opacity-50 whitespace-nowrap"
+            >
+              {isSyncingAll ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              <span>{isSyncingAll ? 'กำลังดึงทุกแท็บ...' : 'ดึงข้อมูลทุกแท็บเข้าแอป'}</span>
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={busyAction !== null}
+            disabled={busyAction !== null || isSyncingAll}
             onClick={handleImportFromSheet}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
           >

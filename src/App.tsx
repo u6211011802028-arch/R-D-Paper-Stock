@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
@@ -13,6 +13,7 @@ import {
   Layers,
   Menu,
   PackagePlus,
+  RefreshCw,
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -49,6 +50,8 @@ import {
   loadSheetsConfig,
   SavedSheetsConfig,
   saveSheetsConfig,
+  SheetsApiError,
+  syncAllDailyTabsFromSheets,
 } from './utils/googleSheets';
 import { loadAppData, saveAppData } from './utils/storage';
 
@@ -82,6 +85,18 @@ export default function App() {
   const [sheetsConfig, setSheetsConfig] = useState<SavedSheetsConfig | null>(() =>
     loadSheetsConfig()
   );
+  const [isSyncingFromSheets, setIsSyncingFromSheets] = useState(false);
+  const catalogRef = useRef<CatalogItem[]>(data.catalog);
+  const sheetsConfigRef = useRef<SavedSheetsConfig | null>(sheetsConfig);
+  const autoSyncedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    catalogRef.current = data.catalog;
+  }, [data.catalog]);
+
+  useEffect(() => {
+    sheetsConfigRef.current = sheetsConfig;
+  }, [sheetsConfig]);
 
   // Persist every data mutation to localStorage
   useEffect(() => {
@@ -90,6 +105,7 @@ export default function App() {
 
   const handleUpdateSheetsConfig = useCallback((config: SavedSheetsConfig | null) => {
     setSheetsConfig(config);
+    sheetsConfigRef.current = config;
     saveSheetsConfig(config);
   }, []);
 
@@ -180,6 +196,118 @@ export default function App() {
     setAccessToken(null);
     setAuthNotice('เซสชัน Google หมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง');
   }, []);
+
+  const isSheetsConnected = Boolean(
+    sheetsConfig?.appsScriptUrl || (accessToken && sheetsConfig?.spreadsheetId)
+  );
+
+  const handleSyncAllFromSheets = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const cfg = sheetsConfigRef.current;
+      const canUseAppsScript = Boolean(cfg?.appsScriptUrl);
+      const canUseOAuth = Boolean(accessToken && cfg?.spreadsheetId);
+      if (!cfg || (!canUseAppsScript && !canUseOAuth)) return;
+
+      setIsSyncingFromSheets(true);
+      try {
+        const result = await syncAllDailyTabsFromSheets(
+          cfg,
+          catalogRef.current,
+          accessToken
+        );
+
+        if (result.snapshots.length > 0 || result.newCatalogItems.length > 0) {
+          setData((prev) => {
+            const nextSnapshots = { ...prev.snapshots };
+            for (const snap of result.snapshots) {
+              nextSnapshots[snap.asOfDate] = snap;
+            }
+            const existingIds = new Set(prev.catalog.map((c) => c.id));
+            const uniqueNewItems = result.newCatalogItems.filter(
+              (item) => !existingIds.has(item.id)
+            );
+            return {
+              ...prev,
+              catalog:
+                uniqueNewItems.length > 0
+                  ? [...prev.catalog, ...uniqueNewItems]
+                  : prev.catalog,
+              snapshots: nextSnapshots,
+            };
+          });
+
+          const latestLoaded = result.snapshots
+            .map((s) => s.asOfDate)
+            .sort((a, b) => a.localeCompare(b))
+            .pop();
+          if (latestLoaded) {
+            setHistoryMonthKey(latestLoaded);
+          }
+        }
+
+        handleUpdateSheetsConfig({
+          ...cfg,
+          spreadsheetId: result.metadata.spreadsheetId || cfg.spreadsheetId,
+          spreadsheetTitle: result.metadata.title || cfg.spreadsheetTitle,
+          spreadsheetUrl: result.metadata.spreadsheetUrl || cfg.spreadsheetUrl,
+          selectedSheetTitle:
+            cfg.selectedSheetTitle || result.metadata.sheets[0]?.title || '',
+          lastSyncedAt: new Date().toISOString(),
+        });
+
+        if (result.snapshots.length > 0) {
+          const newCountNote =
+            result.newCatalogItems.length > 0
+              ? ` · เพิ่มสินค้าใหม่ ${result.newCatalogItems.length} รายการ`
+              : '';
+          notify(
+            `ดึงข้อมูลจาก Google Sheets แล้ว ${result.snapshots.length} วันที่${newCountNote}`,
+            'success'
+          );
+        } else if (!options?.silent) {
+          notify(
+            'ไม่พบแท็บสต๊อกที่ตรงรูปแบบใน Google Sheets (ข้ามแท็บที่ไม่ใช่ตารางสต๊อก)',
+            'warning'
+          );
+        }
+
+        if (result.failedTabs.length > 0 && !options?.silent) {
+          notify(
+            `อ่านบางแท็บไม่สำเร็จ: ${result.failedTabs.map((t) => t.title).join(', ')}`,
+            'warning'
+          );
+        }
+      } catch (err) {
+        if (err instanceof SheetsApiError && err.status === 401) {
+          handleAuthExpired();
+        }
+        if (!options?.silent) {
+          notify(
+            err instanceof Error
+              ? err.message
+              : 'ไม่สามารถดึงข้อมูลจาก Google Sheets ได้',
+            'error'
+          );
+        }
+      } finally {
+        setIsSyncingFromSheets(false);
+      }
+    },
+    [accessToken, handleAuthExpired, handleUpdateSheetsConfig, notify]
+  );
+
+  // Automatically pull all date tabs from Google Sheets once per session when connected
+  useEffect(() => {
+    const syncKey = sheetsConfig?.appsScriptUrl
+      ? `script:${sheetsConfig.appsScriptUrl}`
+      : accessToken && sheetsConfig?.spreadsheetId
+        ? `oauth:${sheetsConfig.spreadsheetId}`
+        : null;
+
+    if (!syncKey || autoSyncedKeyRef.current === syncKey) return;
+    autoSyncedKeyRef.current = syncKey;
+    void handleSyncAllFromSheets({ silent: true });
+  }, [sheetsConfig?.appsScriptUrl, sheetsConfig?.spreadsheetId, accessToken, handleSyncAllFromSheets]);
 
   const handleSaveSnapshot = useCallback(
     (snapshot: MonthlySnapshot, newCatalogItems?: CatalogItem[]) => {
@@ -428,19 +556,40 @@ export default function App() {
             </div>
           </div>
 
-          {activeView !== 'entry' && (
-            <button
-              type="button"
-              onClick={() => {
-                setEntryMonthKey(getTodayIsoDate());
-                setActiveView('entry');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#0C3D68] whitespace-nowrap shrink-0 sm:text-sm"
-            >
-              <PackagePlus className="h-4 w-4" />
-              <span>บันทึกวันใหม่</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {isSheetsConnected && (
+              <button
+                type="button"
+                disabled={isSyncingFromSheets}
+                onClick={() => void handleSyncAllFromSheets({ silent: false })}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 sm:text-sm"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#0F4C81] ${
+                    isSyncingFromSheets ? 'animate-spin' : ''
+                  }`}
+                />
+                <span className="hidden sm:inline">
+                  {isSyncingFromSheets ? 'กำลังดึงข้อมูล...' : 'ดึงจาก Sheets'}
+                </span>
+                <span className="sm:hidden">ซิงก์</span>
+              </button>
+            )}
+
+            {activeView !== 'entry' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEntryMonthKey(getTodayIsoDate());
+                  setActiveView('entry');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#0C3D68] whitespace-nowrap shrink-0 sm:text-sm"
+              >
+                <PackagePlus className="h-4 w-4" />
+                <span>บันทึกวันใหม่</span>
+              </button>
+            )}
+          </div>
         </header>
 
         {/* Scrollable Workspace Viewport */}
@@ -527,6 +676,8 @@ export default function App() {
               onSaveSnapshot={handleSaveSnapshot}
               onRequestConfirm={setConfirmConfig}
               onNotify={notify}
+              isSyncingAll={isSyncingFromSheets}
+              onSyncAllFromSheets={() => handleSyncAllFromSheets({ silent: false })}
             />
           )}
         </main>

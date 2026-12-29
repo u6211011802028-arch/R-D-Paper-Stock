@@ -191,6 +191,12 @@ export interface CsvImportResult {
   createdCount: number;
 }
 
+function parseCellNumber(raw: string): number {
+  const cleaned = raw.replace(/,/g, '').trim();
+  if (cleaned === '') return 0;
+  return Number(cleaned);
+}
+
 /**
  * Parses a CSV file matching the user's "สต๊อกกระดาษ R&D" format.
  */
@@ -223,16 +229,25 @@ export function parseMonthlyStockCsv(
 
     if (!col0 && !col1 && !col2 && !col4) continue;
 
-    // Header or title rows
-    if (col0 === 'สต๊อกกระดาษ R&D' || col0 === 'รหัสสินค้าภายใน' || col0 === 'รวมทั้งสิ้น') {
+    // Header, title, or total rows
+    if (
+      col0.includes('สต๊อกกระดาษ') ||
+      col0.includes('รหัสสินค้า') ||
+      col0.includes('รวมทั้งสิ้น') ||
+      col0 === 'รวมทั้งหมด' ||
+      col0 === 'รวม'
+    ) {
       continue;
     }
 
     // Snapshot date row (supports YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, CE or BE)
-    if (col0.includes('ข้อมูล ณ วันที่')) {
-      const parsedDate = parseDateToIso(col1);
-      if (parsedDate) {
-        asOfDate = parsedDate;
+    if (col0.includes('ข้อมูล ณ วันที่') || col0.startsWith('วันที่')) {
+      for (let idx = 1; idx < cells.length; idx += 1) {
+        const parsedDate = parseDateToIso(cells[idx] ?? '');
+        if (parsedDate) {
+          asOfDate = parsedDate;
+          break;
+        }
       }
       continue;
     }
@@ -244,8 +259,8 @@ export function parseMonthlyStockCsv(
     }
 
     // Item data row
-    const remainingNum = Number(col1);
-    const orderMoreNum = Number(col2);
+    const remainingNum = parseCellNumber(col1);
+    const orderMoreNum = parseCellNumber(col2);
     if (!col0 || Number.isNaN(remainingNum) || Number.isNaN(orderMoreNum)) {
       continue;
     }

@@ -1,4 +1,10 @@
-import { formatDateDmy, groupCatalogByCategory, sortCatalogItems } from '../data/initialData';
+import {
+  formatDateDmy,
+  getTodayIsoDate,
+  groupCatalogByCategory,
+  parseDateToIso,
+  sortCatalogItems,
+} from '../data/initialData';
 import { CatalogItem, MonthlySnapshot } from '../types/stock';
 import { CsvImportResult, parseMonthlyStockCsv } from './csv';
 
@@ -1162,4 +1168,98 @@ export async function readMonthViaAppsScript(
     .join('\r\n');
 
   return parseMonthlyStockCsv(csvText, catalog, fallbackDateKey);
+}
+
+export interface SyncAllTabsResult {
+  metadata: SpreadsheetMetadata;
+  snapshots: MonthlySnapshot[];
+  newCatalogItems: CatalogItem[];
+  skippedTabs: string[];
+  failedTabs: Array<{ title: string; error: string }>;
+}
+
+/**
+ * Fetches spreadsheet metadata and imports all daily stock tabs into the app,
+ * skipping the flattened "ประวัติรายเดือน" history tab and deduplicating new SKUs.
+ */
+export async function syncAllDailyTabsFromSheets(
+  config: SavedSheetsConfig,
+  currentCatalog: CatalogItem[],
+  accessToken?: string | null
+): Promise<SyncAllTabsResult> {
+  const useAppsScript =
+    Boolean(config.appsScriptUrl) &&
+    (config.mode === 'appsScript' || !accessToken || !config.spreadsheetId);
+
+  if (!useAppsScript && (!accessToken || !config.spreadsheetId)) {
+    throw new SheetsApiError('ยังไม่ได้เชื่อมต่อ Google Sheets', 401);
+  }
+
+  const metadata =
+    useAppsScript && config.appsScriptUrl
+      ? await fetchMetadataViaAppsScript(config.appsScriptUrl)
+      : await fetchSpreadsheetMetadata(config.spreadsheetId, accessToken as string);
+
+  const runningCatalog: CatalogItem[] = [...currentCatalog];
+  const newCatalogItems: CatalogItem[] = [];
+  const snapshots: MonthlySnapshot[] = [];
+  const skippedTabs: string[] = [];
+  const failedTabs: Array<{ title: string; error: string }> = [];
+
+  for (const tab of metadata.sheets) {
+    const title = tab.title.trim();
+    if (!title || title === 'ประวัติรายเดือน') {
+      if (title) skippedTabs.push(title);
+      continue;
+    }
+
+    const fallbackDateKey = parseDateToIso(title) || getTodayIsoDate();
+    try {
+      const parsed =
+        useAppsScript && config.appsScriptUrl
+          ? await readMonthViaAppsScript(
+              config.appsScriptUrl,
+              title,
+              runningCatalog,
+              fallbackDateKey
+            )
+          : await readMonthFromSheet(
+              metadata.spreadsheetId,
+              title,
+              runningCatalog,
+              fallbackDateKey,
+              accessToken as string
+            );
+
+      if ('error' in parsed) {
+        skippedTabs.push(title);
+        continue;
+      }
+
+      if (parsed.newCatalogItems.length > 0) {
+        runningCatalog.push(...parsed.newCatalogItems);
+        newCatalogItems.push(...parsed.newCatalogItems);
+      }
+
+      snapshots.push({
+        monthKey: parsed.asOfDate.slice(0, 7),
+        asOfDate: parsed.asOfDate,
+        updatedAt: new Date().toISOString(),
+        rows: parsed.rows,
+      });
+    } catch (err) {
+      failedTabs.push({
+        title,
+        error: err instanceof Error ? err.message : 'อ่านแท็บไม่สำเร็จ',
+      });
+    }
+  }
+
+  return {
+    metadata,
+    snapshots,
+    newCatalogItems,
+    skippedTabs,
+    failedTabs,
+  };
 }
