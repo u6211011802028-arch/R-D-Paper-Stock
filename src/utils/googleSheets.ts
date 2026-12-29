@@ -10,6 +10,8 @@ import { CsvImportResult, parseMonthlyStockCsv } from './csv';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const SHEETS_CONFIG_STORAGE_KEY = 'rd_paper_stock_sheets_config_v1';
+export const HISTORY_TAB_TITLE = 'ประวัติรายเดือน';
+export const CATALOG_TAB_TITLE = 'รายการกระดาษ';
 
 export interface SheetTabMeta {
   sheetId: number;
@@ -134,6 +136,18 @@ function doPost(e) {
       return jsonResponse(buildMetaResponse(ss));
     }
 
+    if (action === 'delete') {
+      var deleteTitle = String(payload.sheetTitle || '').trim();
+      if (!deleteTitle) {
+        return jsonResponse({ ok: false, error: 'กรุณาระบุชื่อแท็บที่ต้องการลบ' });
+      }
+      var deleteSheet = ss.getSheetByName(deleteTitle);
+      if (deleteSheet && ss.getSheets().length > 1) {
+        ss.deleteSheet(deleteSheet);
+      }
+      return jsonResponse(buildMetaResponse(ss));
+    }
+
     return jsonResponse({ ok: false, error: 'ไม่รู้จักคำสั่ง: ' + action });
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err && err.message || err) });
@@ -149,6 +163,12 @@ function formatStockSheet(sheet, formatHint) {
   var sampleRows = Math.min(lastRow, 3);
   var sample = sheet.getRange(1, 1, sampleRows, sampleCols).getDisplayValues();
   var firstRowJoined = (sample[0] || []).join(' ');
+
+  if (formatHint === 'catalog' || (formatHint !== 'daily' && formatHint !== 'history' && firstRowJoined.indexOf('รหัสอ้างอิง') !== -1)) {
+    formatCatalogSheet(sheet, lastRow);
+    return;
+  }
+
   var isHistory = formatHint === 'history' || (
     formatHint !== 'daily' &&
     lastCol >= 7 &&
@@ -516,6 +536,58 @@ function formatHistorySheet(sheet, lastRow) {
   sheet.setTabColor('#0E7490');
 }
 
+function formatCatalogSheet(sheet, lastRow) {
+  var numCols = 8;
+  var maxCols = sheet.getMaxColumns();
+  if (maxCols < numCols) {
+    sheet.insertColumnsAfter(maxCols, numCols - maxCols);
+  }
+
+  var existingFilter = sheet.getFilter();
+  if (existingFilter) existingFilter.remove();
+
+  var fullRange = sheet.getRange(1, 1, lastRow, numCols);
+  fullRange.breakApart();
+  fullRange.clearFormat();
+
+  var bg = [];
+  var fc = [];
+  var fw = [];
+  var ha = [];
+  for (var r = 0; r < lastRow; r++) {
+    if (r === 0) {
+      bg.push(['#334155', '#334155', '#334155', '#334155', '#334155', '#334155', '#334155', '#334155']);
+      fc.push(['#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF', '#FFFFFF']);
+      fw.push(['bold', 'bold', 'bold', 'bold', 'bold', 'bold', 'bold', 'bold']);
+      ha.push(['left', 'left', 'left', 'left', 'center', 'center', 'center', 'center']);
+    } else {
+      var fill = (r % 2 === 0) ? '#F8FAFC' : '#FFFFFF';
+      bg.push([fill, fill, fill, fill, fill, fill, fill, fill]);
+      fc.push(['#64748B', '#0F4C81', '#0F172A', '#334155', '#475569', '#0F172A', '#475569', '#334155']);
+      fw.push(['normal', 'normal', 'bold', 'normal', 'normal', 'normal', 'normal', 'normal']);
+      ha.push(['left', 'left', 'left', 'left', 'center', 'right', 'right', 'center']);
+    }
+  }
+
+  fullRange
+    .setFontFamily('Sarabun')
+    .setFontSize(10)
+    .setVerticalAlignment('middle')
+    .setBackgrounds(bg)
+    .setFontColors(fc)
+    .setFontWeights(fw)
+    .setHorizontalAlignments(ha)
+    .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+
+  sheet.setFrozenRows(1);
+  sheet.setRowHeight(1, 30);
+  var widths = [170, 175, 190, 260, 80, 95, 70, 100];
+  for (var w = 0; w < widths.length; w++) {
+    sheet.setColumnWidth(w + 1, widths[w]);
+  }
+  sheet.setTabColor('#475569');
+}
+
 function parseNumericCell(raw, disp) {
   if (typeof raw === 'number' && !isNaN(raw)) return raw;
   var cleaned = String(disp || '').replace(/,/g, '').trim();
@@ -548,8 +620,45 @@ function jsonResponse(obj) {
 }
 `;
 
+export function buildShareableSyncUrl(scriptUrl: string): string {
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('sheets', scriptUrl.trim());
+  return url.toString();
+}
+
+function consumeSheetsUrlFromLocation(): string | null {
+  try {
+    const url = new URL(window.location.href);
+    const param = url.searchParams.get('sheets')?.trim() || '';
+    if (!param || !isValidAppsScriptUrl(param)) return null;
+    url.searchParams.delete('sheets');
+    const clean = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState({}, '', clean || '/');
+    return param;
+  } catch {
+    return null;
+  }
+}
+
 export function loadSheetsConfig(): SavedSheetsConfig | null {
   try {
+    // Allow zero-login cross-device setup via ?sheets=<appsScriptUrl>
+    const urlOverride = consumeSheetsUrlFromLocation();
+    if (urlOverride) {
+      const config: SavedSheetsConfig = {
+        mode: 'appsScript',
+        spreadsheetId: '',
+        spreadsheetTitle: 'Google Sheets',
+        spreadsheetUrl: '',
+        selectedSheetTitle: '',
+        appsScriptUrl: urlOverride,
+      };
+      saveSheetsConfig(config);
+      return config;
+    }
+
     const raw = window.localStorage.getItem(SHEETS_CONFIG_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedSheetsConfig>;
@@ -1170,8 +1279,157 @@ export async function readMonthViaAppsScript(
   return parseMonthlyStockCsv(csvText, catalog, fallbackDateKey);
 }
 
+export function buildCatalogSheetValues(
+  catalog: CatalogItem[]
+): Array<Array<string | number>> {
+  const sorted = sortCatalogItems(catalog);
+  const rows: Array<Array<string | number>> = [
+    [
+      'รหัสอ้างอิง',
+      'หมวดหมู่',
+      'รหัสสินค้าภายใน',
+      'รายละเอียด',
+      'หน่วย',
+      'เกณฑ์เตือน',
+      'ลำดับ',
+      'สถานะ',
+    ],
+  ];
+  for (const item of sorted) {
+    rows.push([
+      item.id,
+      item.category,
+      item.skuCode,
+      item.description,
+      item.unit,
+      Math.max(0, Number(item.lowStockThreshold) || 0),
+      Math.max(0, Number(item.sortOrder) || 0),
+      item.active ? 'ใช้งาน' : 'เก็บถาวร',
+    ]);
+  }
+  return rows;
+}
+
+export function parseCatalogSheetRows(rawRows: string[][]): CatalogItem[] | null {
+  if (rawRows.length < 2) return null;
+  const header = (rawRows[0] ?? []).join(' ');
+  if (!header.includes('รหัสอ้างอิง') && !header.includes('รหัสสินค้า')) {
+    return null;
+  }
+
+  const items: CatalogItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 1; i < rawRows.length; i += 1) {
+    const row = rawRows[i] ?? [];
+    const id = String(row[0] ?? '').trim();
+    const category = String(row[1] ?? '').trim();
+    const skuCode = String(row[2] ?? '').trim();
+    if (!id || !skuCode || seen.has(id)) continue;
+    seen.add(id);
+    const description = String(row[3] ?? '').trim() || `${category} ${skuCode}`.trim();
+    const unit = String(row[4] ?? '').trim() || 'แพ็ค';
+    const lowStockThreshold = Math.max(0, Math.floor(Number(String(row[5] ?? '').replace(/,/g, '')) || 2));
+    const sortOrder = Math.max(0, Math.floor(Number(String(row[6] ?? '').replace(/,/g, '')) || i));
+    const statusStr = String(row[7] ?? '').trim();
+    const active = statusStr !== 'เก็บถาวร' && statusStr.toLowerCase() !== 'archived';
+    items.push({
+      id,
+      category: category || 'ทั่วไป',
+      skuCode,
+      description,
+      unit,
+      lowStockThreshold,
+      sortOrder,
+      active,
+    });
+  }
+  return items.length > 0 ? sortCatalogItems(items) : null;
+}
+
+export async function writeCatalogToSheets(
+  config: SavedSheetsConfig,
+  catalog: CatalogItem[],
+  accessToken?: string | null
+): Promise<void> {
+  const values = buildCatalogSheetValues(catalog);
+  const useAppsScript =
+    Boolean(config.appsScriptUrl) &&
+    (config.mode === 'appsScript' || !accessToken || !config.spreadsheetId);
+
+  if (useAppsScript && config.appsScriptUrl) {
+    await appsScriptRequest(config.appsScriptUrl.trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'write',
+        sheetTitle: CATALOG_TAB_TITLE,
+        format: 'catalog',
+        values,
+      }),
+    });
+    return;
+  }
+
+  if (accessToken && config.spreadsheetId) {
+    await ensureSheetTabExists(config.spreadsheetId, CATALOG_TAB_TITLE, accessToken);
+    await clearAndWriteValues(
+      config.spreadsheetId,
+      CATALOG_TAB_TITLE,
+      values,
+      'H',
+      accessToken
+    );
+  }
+}
+
+export async function deleteSheetTabFromSheets(
+  config: SavedSheetsConfig,
+  tabTitle: string,
+  accessToken?: string | null
+): Promise<boolean> {
+  const useAppsScript =
+    Boolean(config.appsScriptUrl) &&
+    (config.mode === 'appsScript' || !accessToken || !config.spreadsheetId);
+
+  if (useAppsScript && config.appsScriptUrl) {
+    try {
+      await appsScriptRequest(config.appsScriptUrl.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'delete', sheetTitle: tabTitle }),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (accessToken && config.spreadsheetId) {
+    try {
+      const meta = await fetchSpreadsheetMetadata(config.spreadsheetId, accessToken);
+      const target = meta.sheets.find((s) => s.title === tabTitle);
+      if (!target || meta.sheets.length <= 1) return false;
+      await sheetsFetch(
+        `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}:batchUpdate`,
+        accessToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            requests: [{ deleteSheet: { sheetId: target.sheetId } }],
+          }),
+        }
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export interface SyncAllTabsResult {
   metadata: SpreadsheetMetadata;
+  catalogFromSheets: CatalogItem[] | null;
   snapshots: MonthlySnapshot[];
   newCatalogItems: CatalogItem[];
   skippedTabs: string[];
@@ -1179,8 +1437,8 @@ export interface SyncAllTabsResult {
 }
 
 /**
- * Fetches spreadsheet metadata and imports all daily stock tabs into the app,
- * skipping the flattened "ประวัติรายเดือน" history tab and deduplicating new SKUs.
+ * Fetches spreadsheet metadata, loads the authoritative "รายการกระดาษ" catalog tab
+ * if present, and imports all daily stock tabs into the app.
  */
 export async function syncAllDailyTabsFromSheets(
   config: SavedSheetsConfig,
@@ -1200,7 +1458,33 @@ export async function syncAllDailyTabsFromSheets(
       ? await fetchMetadataViaAppsScript(config.appsScriptUrl)
       : await fetchSpreadsheetMetadata(config.spreadsheetId, accessToken as string);
 
-  const runningCatalog: CatalogItem[] = [...currentCatalog];
+  let catalogFromSheets: CatalogItem[] | null = null;
+  const hasCatalogTab = metadata.sheets.some((s) => s.title.trim() === CATALOG_TAB_TITLE);
+  if (hasCatalogTab) {
+    try {
+      if (useAppsScript && config.appsScriptUrl) {
+        const sep = config.appsScriptUrl.includes('?') ? '&' : '?';
+        const url = `${config.appsScriptUrl.trim()}${sep}action=read&sheet=${encodeURIComponent(CATALOG_TAB_TITLE)}&t=${Date.now()}`;
+        const data = await appsScriptRequest<{ values?: string[][] }>(url, {
+          method: 'GET',
+        });
+        catalogFromSheets = parseCatalogSheetRows(data.values ?? []);
+      } else if (accessToken) {
+        const range = `${escapeSheetTitleForRange(CATALOG_TAB_TITLE)}!A1:H500`;
+        const data = await sheetsFetch<{ values?: string[][] }>(
+          `${SHEETS_API_BASE}/${encodeURIComponent(metadata.spreadsheetId)}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`,
+          accessToken
+        );
+        catalogFromSheets = parseCatalogSheetRows(data.values ?? []);
+      }
+    } catch {
+      // Non-fatal: fall back to current catalog if catalog tab couldn't be read
+    }
+  }
+
+  const runningCatalog: CatalogItem[] = catalogFromSheets
+    ? [...catalogFromSheets]
+    : [...currentCatalog];
   const newCatalogItems: CatalogItem[] = [];
   const snapshots: MonthlySnapshot[] = [];
   const skippedTabs: string[] = [];
@@ -1208,7 +1492,7 @@ export async function syncAllDailyTabsFromSheets(
 
   for (const tab of metadata.sheets) {
     const title = tab.title.trim();
-    if (!title || title === 'ประวัติรายเดือน') {
+    if (!title || title === HISTORY_TAB_TITLE || title === CATALOG_TAB_TITLE) {
       if (title) skippedTabs.push(title);
       continue;
     }
@@ -1257,6 +1541,7 @@ export async function syncAllDailyTabsFromSheets(
 
   return {
     metadata,
+    catalogFromSheets,
     snapshots,
     newCatalogItems,
     skippedTabs,

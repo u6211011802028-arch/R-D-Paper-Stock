@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Image as ImageIcon, Loader2, Trash2, Upload, X } from 'lucide-react';
+import { Download, Image as ImageIcon, Loader2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { getTodayIsoDate } from '../data/initialData';
 import { CatalogItem, MonthlyEntryRow } from '../types/stock';
 import { DateInputDmy } from './DateInputDmy';
@@ -26,7 +26,7 @@ interface PurchaseFormModalProps {
 }
 
 type RowOverride = Partial<
-  Pick<PurchaseFormRow, 'name' | 'orderQty' | 'remainingQty' | 'unit' | 'note'>
+  Pick<PurchaseFormRow, 'rowDate' | 'name' | 'orderQty' | 'remainingQty' | 'unit' | 'note'>
 >;
 
 export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
@@ -49,6 +49,8 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   const [isRendering, setIsRendering] = useState<boolean>(false);
   const [isDownloading, setIsDownloading] = useState<'pdf' | 'png' | null>(null);
   const [rowOverrides, setRowOverrides] = useState<Record<string, RowOverride>>({});
+  const [customRows, setCustomRows] = useState<PurchaseFormRow[]>([]);
+  const [removedIds, setRemovedIds] = useState<Set<string>>(() => new Set());
   const requesterSigInputRef = useRef<HTMLInputElement | null>(null);
   const approverSigInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -59,6 +61,8 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     setStockAsOfDateIso(asOfDate);
     setApproverDateIso('');
     setRowOverrides({});
+    setCustomRows([]);
+    setRemovedIds(new Set());
   }, [open, asOfDate, monthKey]);
 
   useEffect(() => {
@@ -72,19 +76,23 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
 
   const allMergedRows: PurchaseFormRow[] = useMemo(() => {
     const baseAll = buildPurchaseFormRows(catalog, rowMap, false);
-    return baseAll.map((row) => {
-      const ov = rowOverrides[row.itemId];
-      if (!ov) return row;
-      return {
-        ...row,
-        name: ov.name ?? row.name,
-        orderQty: ov.orderQty ?? row.orderQty,
-        remainingQty: ov.remainingQty ?? row.remainingQty,
-        unit: ov.unit ?? row.unit,
-        note: ov.note ?? row.note,
-      };
-    });
-  }, [catalog, rowMap, rowOverrides]);
+    const merged = [...baseAll, ...customRows]
+      .filter((row) => !removedIds.has(row.itemId))
+      .map((row) => {
+        const ov = rowOverrides[row.itemId];
+        if (!ov) return row;
+        return {
+          ...row,
+          rowDate: ov.rowDate !== undefined ? ov.rowDate : row.rowDate,
+          name: ov.name ?? row.name,
+          orderQty: ov.orderQty ?? row.orderQty,
+          remainingQty: ov.remainingQty ?? row.remainingQty,
+          unit: ov.unit ?? row.unit,
+          note: ov.note ?? row.note,
+        };
+      });
+    return merged;
+  }, [catalog, rowMap, customRows, removedIds, rowOverrides]);
 
   const baseOrderedIds = useMemo(
     () => new Set(buildPurchaseFormRows(catalog, rowMap, true).map((r) => r.itemId)),
@@ -95,17 +103,24 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   const editorRows: PurchaseFormRow[] = useMemo(() => {
     if (!onlyOrdered) return allMergedRows;
     return allMergedRows.filter(
-      (row) => baseOrderedIds.has(row.itemId) || row.orderQty > 0 || rowOverrides[row.itemId]?.orderQty !== undefined
+      (row) =>
+        row.itemId.startsWith('custom-') ||
+        baseOrderedIds.has(row.itemId) ||
+        row.orderQty > 0 ||
+        rowOverrides[row.itemId]?.orderQty !== undefined
     );
   }, [allMergedRows, onlyOrdered, baseOrderedIds, rowOverrides]);
 
   const rows: PurchaseFormRow[] = useMemo(
-    () => (onlyOrdered ? allMergedRows.filter((r) => r.orderQty > 0) : allMergedRows),
+    () =>
+      onlyOrdered
+        ? allMergedRows.filter((r) => r.orderQty > 0 || r.itemId.startsWith('custom-'))
+        : allMergedRows,
     [allMergedRows, onlyOrdered]
   );
 
   const orderedCount = useMemo(
-    () => allMergedRows.filter((r) => r.orderQty > 0).length,
+    () => allMergedRows.filter((r) => r.orderQty > 0 || r.itemId.startsWith('custom-')).length,
     [allMergedRows]
   );
 
@@ -124,6 +139,39 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
       ...prev,
       [itemId]: { ...prev[itemId], ...patch },
     }));
+  };
+
+  const handleAddCustomRow = () => {
+    const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setCustomRows((prev) => [
+      ...prev,
+      {
+        itemId: id,
+        name: 'รายการใหม่',
+        orderQty: 1,
+        unit: 'แพ็ค',
+        remainingQty: 0,
+        note: '',
+      },
+    ]);
+  };
+
+  const handleRemoveRow = (itemId: string) => {
+    if (itemId.startsWith('custom-')) {
+      setCustomRows((prev) => prev.filter((r) => r.itemId !== itemId));
+    } else {
+      setRemovedIds((prev) => {
+        const next = new Set(prev);
+        next.add(itemId);
+        return next;
+      });
+    }
+  };
+
+  const handleResetRows = () => {
+    setRowOverrides({});
+    setCustomRows([]);
+    setRemovedIds(new Set());
   };
 
   const payload = useMemo(
@@ -178,7 +226,10 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
       onNotify(`ดาวน์โหลดไฟล์ ${filename} เรียบร้อยแล้ว`, 'success');
     } catch (err) {
       console.error('PDF generation failed:', err);
-      onNotify('ไม่สามารถสร้างไฟล์ PDF ได้ กรุณาลองอีกครั้ง', 'error');
+      onNotify(
+        err instanceof Error ? err.message : 'ไม่สามารถสร้างไฟล์ PDF ได้ กรุณาลองอีกครั้ง',
+        'error'
+      );
     } finally {
       setIsDownloading(null);
     }
@@ -338,6 +389,166 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                 />
                 <span>แสดงยอดรวมหลังสั่ง (คงเหลือ + สั่งเพิ่ม) ในช่องหมายเหตุ</span>
               </label>
+            </div>
+
+            {/* Editable Items, Dates, Quantities Section — placed right below main dates for quick editing */}
+            <div className="border-t border-slate-200 pt-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700">
+                  แก้ไขรายการ / วันที่ / จำนวน ({editorRows.length} แถว)
+                </span>
+                <div className="flex items-center gap-2">
+                  {(Object.keys(rowOverrides).length > 0 ||
+                    customRows.length > 0 ||
+                    removedIds.size > 0) && (
+                    <button
+                      type="button"
+                      onClick={handleResetRows}
+                      className="text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                    >
+                      คืนค่าเดิม
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleAddCustomRow}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#0F4C81]/30 bg-[#EFF5FB] px-2 py-1 text-[11px] font-medium text-[#0F4C81] hover:bg-[#E1EEF9] whitespace-nowrap"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>เพิ่มรายการ</span>
+                  </button>
+                </div>
+              </div>
+
+              {editorRows.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-3 text-center text-xs text-slate-500">
+                  ยังไม่มีรายการในใบขอซื้อ กด “เพิ่มรายการ” หรือสลับเป็น “แสดงทุกรายการ”
+                </p>
+              ) : (
+                <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+                  {editorRows.map((row) => {
+                    const postOrderTotal = row.remainingQty + row.orderQty;
+                    const hiddenByFilter =
+                      onlyOrdered && row.orderQty <= 0 && !row.itemId.startsWith('custom-');
+                    return (
+                      <div
+                        key={row.itemId}
+                        className={`rounded-lg border p-2.5 text-xs ${
+                          hiddenByFilter
+                            ? 'border-slate-200 bg-slate-100/70 opacity-75'
+                            : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={row.name}
+                            aria-label={`ชื่อรายการ ${row.name}`}
+                            placeholder="ชื่อรายการสินค้า"
+                            onChange={(e) =>
+                              updateRowOverride(row.itemId, { name: e.target.value })
+                            }
+                            className="flex-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-[#0F4C81] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label={`ลบรายการ ${row.name}`}
+                            onClick={() => handleRemoveRow(row.itemId)}
+                            className="rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="mt-2 grid grid-cols-3 gap-1.5">
+                          <label className="block text-[10px] text-slate-500">
+                            <span className="mb-0.5 block">จำนวนสั่ง</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              inputMode="numeric"
+                              value={row.orderQty}
+                              onChange={(e) =>
+                                updateRowOverride(row.itemId, {
+                                  orderQty:
+                                    e.target.value === ''
+                                      ? 0
+                                      : Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                })
+                              }
+                              className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-[#0F4C81] focus:border-[#0F4C81] focus:outline-none"
+                            />
+                          </label>
+                          <label className="block text-[10px] text-slate-500">
+                            <span className="mb-0.5 block">คงเหลือ</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              inputMode="numeric"
+                              value={row.remainingQty}
+                              onChange={(e) =>
+                                updateRowOverride(row.itemId, {
+                                  remainingQty:
+                                    e.target.value === ''
+                                      ? 0
+                                      : Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                })
+                              }
+                              className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-slate-900 focus:border-[#0F4C81] focus:outline-none"
+                            />
+                          </label>
+                          <div className="text-[10px] text-slate-500">
+                            <span className="mb-0.5 block">รวมหลังสั่ง</span>
+                            <div className="flex h-[26px] items-center rounded-md bg-slate-100 px-2 font-mono text-xs font-semibold tabular-nums text-slate-900">
+                              {postOrderTotal}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+                          <input
+                            type="text"
+                            value={row.rowDate ?? ''}
+                            aria-label={`วันที่แถว ${row.name}`}
+                            placeholder="วันที่ (ไม่บังคับ)"
+                            onChange={(e) =>
+                              updateRowOverride(row.itemId, { rowDate: e.target.value })
+                            }
+                            className="col-span-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-[#0F4C81] focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={row.unit}
+                            aria-label={`หน่วย ${row.name}`}
+                            placeholder="หน่วย"
+                            onChange={(e) =>
+                              updateRowOverride(row.itemId, { unit: e.target.value })
+                            }
+                            className="col-span-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-[#0F4C81] focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={row.note}
+                            aria-label={`หมายเหตุ ${row.name}`}
+                            placeholder="หมายเหตุเพิ่มเติม"
+                            onChange={(e) =>
+                              updateRowOverride(row.itemId, { note: e.target.value })
+                            }
+                            className="col-span-2 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-[#0F4C81] focus:outline-none"
+                          />
+                        </div>
+                        {hiddenByFilter && (
+                          <p className="mt-1 text-[10px] text-amber-700">
+                            จำนวนสั่งเป็น 0 (จะไม่แสดงในใบขอซื้อเมื่อเลือก “เฉพาะที่สั่งเพิ่ม”)
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="space-y-3 border-t border-slate-200 pt-3">
@@ -516,124 +727,6 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                 )}
               </div>
             </div>
-
-            {editorRows.length > 0 && (
-              <div className="border-t border-slate-200 pt-3">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-700">
-                    ปรับจำนวนสั่ง / คงเหลือ ({editorRows.length} แถว)
-                  </span>
-                  {Object.keys(rowOverrides).length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setRowOverrides({})}
-                      className="text-[11px] font-medium text-[#0F4C81] hover:underline"
-                    >
-                      คืนค่าเดิม
-                    </button>
-                  )}
-                </div>
-                <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
-                  {editorRows.map((row) => {
-                    const postOrderTotal = row.remainingQty + row.orderQty;
-                    const hiddenByFilter = onlyOrdered && row.orderQty <= 0;
-                    return (
-                      <div
-                        key={row.itemId}
-                        className={`rounded-lg border p-2.5 text-xs ${
-                          hiddenByFilter
-                            ? 'border-slate-200 bg-slate-100/70 opacity-75'
-                            : 'border-slate-200 bg-white'
-                        }`}
-                      >
-                        <input
-                          type="text"
-                          value={row.name}
-                          aria-label={`ชื่อรายการ ${row.name}`}
-                          onChange={(e) =>
-                            updateRowOverride(row.itemId, { name: e.target.value })
-                          }
-                          className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-[#0F4C81] focus:outline-none"
-                        />
-                        <div className="mt-2 grid grid-cols-3 gap-1.5">
-                          <label className="block text-[10px] text-slate-500">
-                            <span className="mb-0.5 block">จำนวนสั่ง</span>
-                            <input
-                              type="number"
-                              min={0}
-                              step={1}
-                              inputMode="numeric"
-                              value={row.orderQty}
-                              onChange={(e) =>
-                                updateRowOverride(row.itemId, {
-                                  orderQty:
-                                    e.target.value === ''
-                                      ? 0
-                                      : Math.max(0, Math.floor(Number(e.target.value) || 0)),
-                                })
-                              }
-                              className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-[#0F4C81] focus:border-[#0F4C81] focus:outline-none"
-                            />
-                          </label>
-                          <label className="block text-[10px] text-slate-500">
-                            <span className="mb-0.5 block">คงเหลือ</span>
-                            <input
-                              type="number"
-                              min={0}
-                              step={1}
-                              inputMode="numeric"
-                              value={row.remainingQty}
-                              onChange={(e) =>
-                                updateRowOverride(row.itemId, {
-                                  remainingQty:
-                                    e.target.value === ''
-                                      ? 0
-                                      : Math.max(0, Math.floor(Number(e.target.value) || 0)),
-                                })
-                              }
-                              className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs tabular-nums text-slate-900 focus:border-[#0F4C81] focus:outline-none"
-                            />
-                          </label>
-                          <div className="text-[10px] text-slate-500">
-                            <span className="mb-0.5 block">รวมหลังสั่ง</span>
-                            <div className="flex h-[26px] items-center rounded-md bg-slate-100 px-2 font-mono text-xs font-semibold tabular-nums text-slate-900">
-                              {postOrderTotal}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                          <input
-                            type="text"
-                            value={row.unit}
-                            aria-label={`หน่วย ${row.name}`}
-                            placeholder="หน่วย"
-                            onChange={(e) =>
-                              updateRowOverride(row.itemId, { unit: e.target.value })
-                            }
-                            className="col-span-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-[#0F4C81] focus:outline-none"
-                          />
-                          <input
-                            type="text"
-                            value={row.note}
-                            aria-label={`หมายเหตุ ${row.name}`}
-                            placeholder="หมายเหตุเพิ่มเติม"
-                            onChange={(e) =>
-                              updateRowOverride(row.itemId, { note: e.target.value })
-                            }
-                            className="col-span-2 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-[#0F4C81] focus:outline-none"
-                          />
-                        </div>
-                        {hiddenByFilter && (
-                          <p className="mt-1 text-[10px] text-amber-700">
-                            จำนวนสั่งเป็น 0 (จะไม่แสดงในใบขอซื้อเมื่อเลือก “เฉพาะที่สั่งเพิ่ม”)
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Live PDF Sheet Preview */}

@@ -154,8 +154,14 @@ export const EntryView: React.FC<EntryViewProps> = ({
   const [isPushingSheet, setIsPushingSheet] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Sync draft when switching selectedDateKey
+  const prevDateKeyRef = useRef<string>(selectedDateKey);
+
+  // Sync draft when switching selectedDateKey or when background Sheets sync updates this date while clean
   useEffect(() => {
+    const switchedDate = prevDateKeyRef.current !== selectedDateKey;
+    prevDateKeyRef.current = selectedDateKey;
+    if (!switchedDate && isDirty) return;
+
     const snap = snapshots[selectedDateKey];
     if (snap) {
       setAsOfDate(snap.asOfDate || selectedDateKey);
@@ -170,9 +176,11 @@ export const EntryView: React.FC<EntryViewProps> = ({
       setAsOfDate(selectedDateKey);
       setDraftRows(buildDraftRows(catalog, prevSnap, prevSnap ? 'fromTotal' : 'zero'));
     }
-    setIsDirty(false);
+    if (switchedDate) {
+      setIsDirty(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDateKey]);
+  }, [selectedDateKey, existingSnapshot?.updatedAt]);
 
   // Ensure newly added active catalog items exist in draft rows
   useEffect(() => {

@@ -26,6 +26,7 @@ import { OverviewView } from './components/OverviewView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   createInitialAppData,
+  formatDateDmy,
   formatThaiDate,
   getSortedMonthKeys,
   getTodayIsoDate,
@@ -47,11 +48,13 @@ import {
   logoutGoogle,
 } from './utils/googleAuth';
 import {
+  deleteSheetTabFromSheets,
   loadSheetsConfig,
   SavedSheetsConfig,
   saveSheetsConfig,
   SheetsApiError,
   syncAllDailyTabsFromSheets,
+  writeCatalogToSheets,
 } from './utils/googleSheets';
 import { loadAppData, saveAppData } from './utils/storage';
 
@@ -89,6 +92,8 @@ export default function App() {
   const catalogRef = useRef<CatalogItem[]>(data.catalog);
   const sheetsConfigRef = useRef<SavedSheetsConfig | null>(sheetsConfig);
   const autoSyncedKeyRef = useRef<string | null>(null);
+  const isSyncingRef = useRef<boolean>(false);
+  const lastSyncCompletedAtRef = useRef<number>(0);
 
   useEffect(() => {
     catalogRef.current = data.catalog;
@@ -202,13 +207,15 @@ export default function App() {
   );
 
   const handleSyncAllFromSheets = useCallback(
-    async (options?: { silent?: boolean }) => {
+    async (options?: { silent?: boolean; notifyOnInitial?: boolean }) => {
+      if (isSyncingRef.current) return;
       const cfg = sheetsConfigRef.current;
       const canUseAppsScript = Boolean(cfg?.appsScriptUrl);
       const canUseOAuth = Boolean(accessToken && cfg?.spreadsheetId);
       if (!cfg || (!canUseAppsScript && !canUseOAuth)) return;
 
-      setIsSyncingFromSheets(true);
+      isSyncingRef.current = true;
+      if (!options?.silent) setIsSyncingFromSheets(true);
       try {
         const result = await syncAllDailyTabsFromSheets(
           cfg,
@@ -216,13 +223,31 @@ export default function App() {
           accessToken
         );
 
-        if (result.snapshots.length > 0 || result.newCatalogItems.length > 0) {
+        const loadedDateSet = new Set(result.snapshots.map((s) => s.asOfDate));
+        if (
+          result.catalogFromSheets ||
+          result.snapshots.length > 0 ||
+          result.newCatalogItems.length > 0
+        ) {
           setData((prev) => {
             const nextSnapshots = { ...prev.snapshots };
+            // Replace untouched bundled baseline once live Sheets data arrives
+            const seed = nextSnapshots['2026-01-20'];
+            if (
+              result.snapshots.length > 0 &&
+              seed?.updatedAt === '2026-01-20T09:00:00.000Z' &&
+              !loadedDateSet.has('2026-01-20')
+            ) {
+              delete nextSnapshots['2026-01-20'];
+            }
             for (const snap of result.snapshots) {
               nextSnapshots[snap.asOfDate] = snap;
             }
-            const existingIds = new Set(prev.catalog.map((c) => c.id));
+
+            const baseCatalog = result.catalogFromSheets
+              ? [...result.catalogFromSheets]
+              : [...prev.catalog];
+            const existingIds = new Set(baseCatalog.map((c) => c.id));
             const uniqueNewItems = result.newCatalogItems.filter(
               (item) => !existingIds.has(item.id)
             );
@@ -230,8 +255,8 @@ export default function App() {
               ...prev,
               catalog:
                 uniqueNewItems.length > 0
-                  ? [...prev.catalog, ...uniqueNewItems]
-                  : prev.catalog,
+                  ? [...baseCatalog, ...uniqueNewItems]
+                  : baseCatalog,
               snapshots: nextSnapshots,
             };
           });
@@ -255,16 +280,19 @@ export default function App() {
           lastSyncedAt: new Date().toISOString(),
         });
 
-        if (result.snapshots.length > 0) {
+        lastSyncCompletedAtRef.current = Date.now();
+
+        const shouldNotifySuccess = !options?.silent || Boolean(options?.notifyOnInitial);
+        if (result.snapshots.length > 0 && shouldNotifySuccess) {
           const newCountNote =
             result.newCatalogItems.length > 0
               ? ` · เพิ่มสินค้าใหม่ ${result.newCatalogItems.length} รายการ`
               : '';
           notify(
-            `ดึงข้อมูลจาก Google Sheets แล้ว ${result.snapshots.length} วันที่${newCountNote}`,
+            `ดึงข้อมูลล่าสุดจาก Google Sheets แล้ว ${result.snapshots.length} วันที่${newCountNote}`,
             'success'
           );
-        } else if (!options?.silent) {
+        } else if (!options?.silent && result.snapshots.length === 0) {
           notify(
             'ไม่พบแท็บสต๊อกที่ตรงรูปแบบใน Google Sheets (ข้ามแท็บที่ไม่ใช่ตารางสต๊อก)',
             'warning'
@@ -290,13 +318,14 @@ export default function App() {
           );
         }
       } finally {
+        isSyncingRef.current = false;
         setIsSyncingFromSheets(false);
       }
     },
     [accessToken, handleAuthExpired, handleUpdateSheetsConfig, notify]
   );
 
-  // Automatically pull all date tabs from Google Sheets once per session when connected
+  // Automatically pull all data from Google Sheets on open / connect
   useEffect(() => {
     const syncKey = sheetsConfig?.appsScriptUrl
       ? `script:${sheetsConfig.appsScriptUrl}`
@@ -306,8 +335,37 @@ export default function App() {
 
     if (!syncKey || autoSyncedKeyRef.current === syncKey) return;
     autoSyncedKeyRef.current = syncKey;
-    void handleSyncAllFromSheets({ silent: true });
+    void handleSyncAllFromSheets({ silent: true, notifyOnInitial: true });
   }, [sheetsConfig?.appsScriptUrl, sheetsConfig?.spreadsheetId, accessToken, handleSyncAllFromSheets]);
+
+  // Keep every open device fresh: re-pull on focus/visibility (throttled) and every 60s
+  useEffect(() => {
+    if (!isSheetsConnected) return;
+
+    const triggerThrottledSync = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSyncCompletedAtRef.current < 15000) return;
+      void handleSyncAllFromSheets({ silent: true });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerThrottledSync();
+    };
+
+    window.addEventListener('focus', triggerThrottledSync);
+    document.addEventListener('visibilitychange', onVisibility);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void handleSyncAllFromSheets({ silent: true });
+      }
+    }, 60000);
+
+    return () => {
+      window.removeEventListener('focus', triggerThrottledSync);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [isSheetsConnected, handleSyncAllFromSheets]);
 
   const handleSaveSnapshot = useCallback(
     (snapshot: MonthlySnapshot, newCatalogItems?: CatalogItem[]) => {
@@ -334,6 +392,23 @@ export default function App() {
     [notify]
   );
 
+  const pushCatalogToSheetsAsync = useCallback(
+    (nextCatalog: CatalogItem[]) => {
+      const cfg = sheetsConfigRef.current;
+      const canUseAppsScript = Boolean(cfg?.appsScriptUrl);
+      const canUseOAuth = Boolean(accessToken && cfg?.spreadsheetId);
+      if (!cfg || (!canUseAppsScript && !canUseOAuth)) return;
+
+      void writeCatalogToSheets(cfg, nextCatalog, accessToken).catch(() => {
+        notify(
+          'บันทึกรายการในเครื่องแล้ว แต่ซิงก์แท็บ “รายการกระดาษ” ไป Google Sheets ไม่สำเร็จ',
+          'warning'
+        );
+      });
+    },
+    [accessToken, notify]
+  );
+
   const handleDeleteSnapshot = useCallback(
     (snapshotKey: string) => {
       setData((prev) => {
@@ -341,38 +416,43 @@ export default function App() {
         delete nextSnapshots[snapshotKey];
         return { ...prev, snapshots: nextSnapshots };
       });
+      const cfg = sheetsConfigRef.current;
+      if (cfg && (cfg.appsScriptUrl || (accessToken && cfg.spreadsheetId))) {
+        const tabTitle = formatDateDmy(snapshotKey);
+        void deleteSheetTabFromSheets(cfg, tabTitle, accessToken);
+      }
       notify(`ลบข้อมูลวันที่ ${formatThaiDate(snapshotKey)} แล้ว`, 'info');
     },
-    [notify]
+    [accessToken, notify]
   );
 
   const handleUpsertCatalogItem = useCallback(
     (item: CatalogItem) => {
       setData((prev) => {
         const exists = prev.catalog.some((c) => c.id === item.id);
-        return {
-          ...prev,
-          catalog: exists
-            ? prev.catalog.map((c) => (c.id === item.id ? item : c))
-            : [...prev.catalog, item],
-        };
+        const nextCatalog = exists
+          ? prev.catalog.map((c) => (c.id === item.id ? item : c))
+          : [...prev.catalog, item];
+        pushCatalogToSheetsAsync(nextCatalog);
+        return { ...prev, catalog: nextCatalog };
       });
       notify(`บันทึกรายการ ${item.skuCode} เรียบร้อยแล้ว`, 'success');
     },
-    [notify]
+    [notify, pushCatalogToSheetsAsync]
   );
 
   const handleToggleArchiveItem = useCallback(
     (itemId: string) => {
-      setData((prev) => ({
-        ...prev,
-        catalog: prev.catalog.map((c) =>
+      setData((prev) => {
+        const nextCatalog = prev.catalog.map((c) =>
           c.id === itemId ? { ...c, active: !c.active } : c
-        ),
-      }));
+        );
+        pushCatalogToSheetsAsync(nextCatalog);
+        return { ...prev, catalog: nextCatalog };
+      });
       notify('อัปเดตสถานะรายการกระดาษแล้ว', 'info');
     },
-    [notify]
+    [notify, pushCatalogToSheetsAsync]
   );
 
   const handleDeleteCatalogItem = useCallback(
@@ -384,15 +464,17 @@ export default function App() {
           delete nextRows[itemId];
           nextSnapshots[k] = { ...snap, rows: nextRows };
         }
+        const nextCatalog = prev.catalog.filter((c) => c.id !== itemId);
+        pushCatalogToSheetsAsync(nextCatalog);
         return {
           ...prev,
-          catalog: prev.catalog.filter((c) => c.id !== itemId),
+          catalog: nextCatalog,
           snapshots: nextSnapshots,
         };
       });
       notify('ลบรายการกระดาษแล้ว', 'info');
     },
-    [notify]
+    [notify, pushCatalogToSheetsAsync]
   );
 
   const handleRestoreBackup = useCallback(
@@ -464,7 +546,9 @@ export default function App() {
         <div className="space-y-3 border-t border-slate-100 px-4 py-4 text-xs text-slate-500">
           <PWAInstallButton />
           <div className="px-2">
-            <p className="font-medium text-slate-700">ข้อมูลเก็บไว้ในเครื่องนี้</p>
+            <p className="font-medium text-slate-700">
+              {isSheetsConnected ? 'ซิงก์อัตโนมัติกับ Google Sheets' : 'ข้อมูลเก็บไว้ในเครื่องนี้'}
+            </p>
             <p className="mt-1 tabular-nums">
               {activeSkuCount} รายการ
               <span className="mx-1.5 text-slate-300" aria-hidden="true">

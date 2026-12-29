@@ -7,13 +7,13 @@ import {
   PDFName,
   PDFNumber,
   PDFString,
-  StandardFonts,
 } from 'pdf-lib';
 import { formatDateDmy } from '../data/initialData';
 import { CatalogItem, MonthlyEntryRow } from '../types/stock';
 
 export interface PurchaseFormRow {
   itemId: string;
+  rowDate?: string;
   name: string;
   orderQty: number;
   unit: string;
@@ -276,8 +276,67 @@ const CANVAS_H = 1754;
 const FONT_FAMILY = '"TH Sarabun New", "IBM Plex Sans Thai", sans-serif';
 
 let cachedSarabunBytes: Uint8Array | null = null;
+let sarabunFaceRegistered = false;
+
+function getFontCandidateUrls(filename: string): string[] {
+  const baseUrl = import.meta.env.BASE_URL || '/';
+  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  return Array.from(
+    new Set([
+      `${normalizedBase}fonts/${filename}`,
+      `./fonts/${filename}`,
+      `fonts/${filename}`,
+      `/fonts/${filename}`,
+    ])
+  );
+}
+
+async function fetchFontBytesWithFallback(filename: string): Promise<Uint8Array | null> {
+  for (const url of getFontCandidateUrls(filename)) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('text/html')) continue;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      // Guard against SPA HTML fallbacks; real THSarabunNew TTFs are >100KB
+      if (bytes.byteLength > 10000) {
+        return bytes;
+      }
+    } catch {
+      // Try next candidate URL
+    }
+  }
+  return null;
+}
+
 async function ensureSarabunLoaded(): Promise<void> {
   if (typeof document === 'undefined' || !document.fonts) return;
+  if (!sarabunFaceRegistered && typeof FontFace !== 'undefined') {
+    sarabunFaceRegistered = true;
+    try {
+      const baseUrl = import.meta.env.BASE_URL || '/';
+      const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+      const regularFace = new FontFace(
+        'TH Sarabun New',
+        `url("${normalizedBase}fonts/THSarabunNew.ttf") format("truetype")`,
+        { weight: '400', style: 'normal' }
+      );
+      const boldFace = new FontFace(
+        'TH Sarabun New',
+        `url("${normalizedBase}fonts/THSarabunNew-Bold.ttf") format("truetype")`,
+        { weight: '700', style: 'normal' }
+      );
+      const loaded = await Promise.allSettled([regularFace.load(), boldFace.load()]);
+      for (const item of loaded) {
+        if (item.status === 'fulfilled') {
+          document.fonts.add(item.value);
+        }
+      }
+    } catch {
+      // Ignore if CSS @font-face already registered the font
+    }
+  }
   try {
     await Promise.all([
       document.fonts.load('400 46px "TH Sarabun New"'),
@@ -291,14 +350,11 @@ async function ensureSarabunLoaded(): Promise<void> {
 
 async function fetchSarabunFontBytes(): Promise<Uint8Array | null> {
   if (cachedSarabunBytes) return cachedSarabunBytes;
-  try {
-    const res = await fetch('/fonts/THSarabunNew.ttf');
-    if (!res.ok) return null;
-    cachedSarabunBytes = new Uint8Array(await res.arrayBuffer());
-    return cachedSarabunBytes;
-  } catch {
-    return null;
+  const bytes = await fetchFontBytesWithFallback('THSarabunNew.ttf');
+  if (bytes) {
+    cachedSarabunBytes = bytes;
   }
+  return cachedSarabunBytes;
 }
 
 function drawDottedLine(
@@ -494,7 +550,13 @@ function renderSinglePageCanvas(
     const effectiveNote = r
       ? formatPurchaseRowNote(r, payload.settings.showTotalInNote)
       : '';
-    const initialDate = r && i === 0 ? requestDateShort : '';
+    const initialDate = r
+      ? r.rowDate !== undefined
+        ? r.rowDate
+        : i === 0
+          ? requestDateShort
+          : ''
+      : '';
     const initialItem = r ? r.name : '';
     const initialQty = r ? String(r.orderQty) : '';
     const initialUnit = r ? r.unit : '';
@@ -549,10 +611,9 @@ function renderSinglePageCanvas(
     });
 
     if (r && !interactiveMode) {
-      // Only show request date on first data row (matching the reference PDF)
-      if (i === 0) {
+      if (initialDate) {
         ctx.textAlign = 'center';
-        ctx.fillText(requestDateShort, colX[0] + colWidths[0] / 2, midY);
+        drawTruncatedText(ctx, initialDate, colX[0] + colWidths[0] / 2, midY, colWidths[0] - 18, 'center');
       }
 
       drawTruncatedText(ctx, r.name, colX[1] + 20, midY, colWidths[1] - 36, 'left');
@@ -743,13 +804,13 @@ function renderSinglePageCanvas(
       left: reqLineStart,
       top: sigLineY - 102,
       right: reqLineEnd,
-      bottom: sigLineY + 6,
+      bottom: sigLineY + 2,
     },
     approverSigRect: {
       left: appLineStart,
       top: sigLineY - 102,
       right: appLineEnd,
-      bottom: sigLineY + 6,
+      bottom: sigLineY + 2,
     },
     stockAsOfDateRect: {
       left: dateLineStart,
@@ -759,13 +820,13 @@ function renderSinglePageCanvas(
     },
     requesterDateRect: {
       left: reqDateLineStart,
-      top: sigDateY - 46,
+      top: sigDateY - 34,
       right: reqDateLineEnd,
       bottom: sigDateY + 10,
     },
     approverDateRect: {
       left: appDateLineStart,
-      top: sigDateY - 46,
+      top: sigDateY - 34,
       right: appDateLineEnd,
       bottom: sigDateY + 10,
     },
@@ -970,6 +1031,7 @@ function registerAcroFormDefaultFont(pdfDoc: PDFDocument, font: PDFFont) {
     dr.set(PDFName.of('Font'), fontDict);
   }
   fontDict.set(PDFName.of(font.name), font.ref);
+  acroForm.set(PDFName.of('DA'), PDFString.of(`0 0 0 rg /${font.name} 14 Tf`));
 }
 
 /**
@@ -984,78 +1046,6 @@ function fitFontSizeToRect(font: PDFFont, desiredSize: number, rectHeightPt: num
     size -= 0.5;
   }
   return size;
-}
-
-/**
- * Adds an Adobe Acrobat-compatible interactive date picker field (_af_date)
- * with exact AFDate_FormatEx("dd/mm/yy") & AFDate_KeystrokeEx("dd/mm/yy") actions
- * matching the user's original PDF.
- */
-function addEditableDateField(
-  pdfDoc: PDFDocument,
-  page: ReturnType<PDFDocument['addPage']>,
-  font: PDFFont,
-  fieldName: string,
-  rect: CanvasRect,
-  initialValue: string,
-  fontSize = 11
-) {
-  const form = pdfDoc.getForm();
-  const field = form.createTextField(fieldName);
-  const pdfRect = canvasRectToPdfRect(rect);
-  const safeFontSize = fitFontSizeToRect(font, fontSize, pdfRect.height);
-
-  field.addToPage(page, {
-    x: pdfRect.x,
-    y: pdfRect.y,
-    width: pdfRect.width,
-    height: pdfRect.height,
-    borderWidth: 0,
-    font,
-  });
-
-  // Must be called AFTER addToPage() because pdf-lib creates /DA inside addToPage()
-  field.setFontSize(safeFontSize);
-  if (initialValue) {
-    field.setText(initialValue);
-  }
-
-  const ctx = pdfDoc.context;
-  const transparentMk = ctx.obj({});
-  const aaDict = ctx.obj({
-    F: ctx.obj({
-      S: PDFName.of('JavaScript'),
-      JS: PDFString.of('AFDate_FormatEx("dd/mm/yy");'),
-    }),
-    K: ctx.obj({
-      S: PDFName.of('JavaScript'),
-      JS: PDFString.of('AFDate_KeystrokeEx("dd/mm/yy");'),
-    }),
-  });
-
-  field.acroField.dict.set(PDFName.of('Q'), PDFNumber.of(1)); // Centered
-  field.acroField.dict.set(PDFName.of('F'), PDFNumber.of(4)); // Print
-  field.acroField.dict.set(
-    PDFName.of('DA'),
-    PDFString.of(`0 0 0 rg /${font.name} ${safeFontSize} Tf`)
-  );
-  field.acroField.dict.set(PDFName.of('BS'), ctx.obj({ W: PDFNumber.of(0) }));
-  field.acroField.dict.set(PDFName.of('MK'), transparentMk);
-  field.acroField.dict.set(PDFName.of('AA'), aaDict);
-  field.acroField.dict.set(
-    PDFName.of('TU'),
-    PDFString.of('Click to select date (dd/mm/yy)')
-  );
-
-  for (const widget of field.acroField.getWidgets()) {
-    widget.dict.set(PDFName.of('F'), PDFNumber.of(4)); // Print
-    widget.dict.set(PDFName.of('BS'), ctx.obj({ W: PDFNumber.of(0) }));
-    widget.dict.set(PDFName.of('MK'), transparentMk);
-    widget.dict.set(PDFName.of('AA'), aaDict);
-  }
-
-  // Generate crisp visible appearance stream for non-Acrobat PDF viewers (Chrome/Edge/Preview)
-  field.defaultUpdateAppearances(font);
 }
 
 function dataUrlToUint8Array(dataUrl: string): Uint8Array {
@@ -1134,10 +1124,9 @@ export async function downloadPurchaseFormPdf(payload: PurchaseFormPayload): Pro
     fieldFont = await pdfDoc.embedFont(sarabunBytes, { subset: false });
     useSarabun = true;
   } else {
-    fieldFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    throw new Error('ไม่พบไฟล์ฟอนต์ THSarabunNew.ttf สำหรับสร้างช่องแก้ไขใน PDF');
   }
 
-  // Only omit baked values when TH Sarabun New is embedded cleanly for interactive text fields
   const renderedPages = await renderPurchaseFormPages(payload, {
     interactiveMode: useSarabun,
   });
@@ -1175,17 +1164,18 @@ export async function downloadPurchaseFormPdf(payload: PurchaseFormPayload): Pro
     const noteFontPt = useSarabun ? Math.max(11, rendered.rowFontSizePt - 2) : 10;
 
     if (useSarabun) {
-      // 1. Every table row: date (_af_date), item, qty, unit, remaining, note (all editable!)
+      // 1. Every table row: date (free-form editable text), item, qty, unit, remaining, note (all editable!)
       rendered.rowFields.forEach((rf, rowIdx) => {
         const rNum = rowIdx + 1;
-        addEditableDateField(
+        addEditableTextField(
           pdfDoc,
           page,
           fieldFont,
-          `Date_Row${rNum}${suffix}_af_date`,
+          `Date_Row${rNum}${suffix}`,
           rf.dateRect,
           rf.initialDate,
-          baseFontPt
+          baseFontPt,
+          'center'
         );
         addEditableTextField(
           pdfDoc,
@@ -1251,33 +1241,36 @@ export async function downloadPurchaseFormPdf(payload: PurchaseFormPayload): Pro
         'center'
       );
 
-      // 3. Calendar date picker fields (_af_date) for header & signature dates
-      addEditableDateField(
+      // 3. Free-form editable date fields for header & signature dates
+      addEditableTextField(
         pdfDoc,
         page,
         fieldFont,
-        `Date_StockAsOf${suffix}_af_date`,
+        `Date_StockAsOf${suffix}`,
         rendered.stockAsOfDateRect,
         stockDateShort,
-        15
+        15,
+        'center'
       );
-      addEditableDateField(
+      addEditableTextField(
         pdfDoc,
         page,
         fieldFont,
-        `Date_Requester${suffix}_af_date`,
+        `Date_Requester${suffix}`,
         rendered.requesterDateRect,
         requestDateShort,
-        15
+        15,
+        'center'
       );
-      addEditableDateField(
+      addEditableTextField(
         pdfDoc,
         page,
         fieldFont,
-        `Date_Approver${suffix}_af_date`,
+        `Date_Approver${suffix}`,
         rendered.approverDateRect,
         approverDateShort,
-        15
+        15,
+        'center'
       );
     }
 
@@ -1299,6 +1292,14 @@ export async function downloadPurchaseFormPdf(payload: PurchaseFormPayload): Pro
   // Register embedded TH Sarabun New in AcroForm /DR /Font so editors locate it cleanly
   if (useSarabun) {
     registerAcroFormDefaultFont(pdfDoc, fieldFont);
+  }
+
+  // Explicitly ensure /Ff is writable (0) and /NeedAppearances is not forcing blank overrides
+  const acroFormDict = pdfDoc.catalog.lookup(PDFName.of('AcroForm')) as
+    | { set: (k: PDFName, v: unknown) => void }
+    | undefined;
+  if (acroFormDict && typeof acroFormDict.set === 'function') {
+    acroFormDict.set(PDFName.of('NeedAppearances'), PDFBool.False);
   }
 
   // Keep updateFieldAppearances: false so pdf-lib does not overwrite our transparent image buttons

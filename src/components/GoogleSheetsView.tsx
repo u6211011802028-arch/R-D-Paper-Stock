@@ -37,6 +37,7 @@ import {
 } from '../utils/googleAuth';
 import {
   APPS_SCRIPT_CODE,
+  buildShareableSyncUrl,
   createStockSpreadsheet,
   extractSpreadsheetId,
   fetchMetadataViaAppsScript,
@@ -838,6 +839,30 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             <span>ดึงข้อมูลจากแท็บนี้เข้าแอป</span>
           </button>
         </div>
+
+        {isAppsScriptConnected && sheetsConfig.appsScriptUrl && (
+          <div className="mt-4 flex flex-col gap-3 rounded-lg border border-[#0F4C81]/15 bg-[#EFF5FB]/60 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#0F4C81]">
+                เปิดบนเครื่องอื่นให้ข้อมูลเหมือนกันอัตโนมัติ
+              </p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                คัดลอกลิงก์นี้ส่งเข้ามือถือหรือคอมเครื่องอื่น เปิดครั้งเดียวจะเชื่อมต่อไฟล์นี้และซิงก์ทุกวันกับแท็บ “รายการกระดาษ” ให้อัตโนมัติ (อัปเดตทุกครั้งที่เปิดแอปหรือสลับกลับมาหน้านี้)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const shareUrl = buildShareableSyncUrl(sheetsConfig.appsScriptUrl as string);
+                void copyText(shareUrl, 'ลิงก์ซิงก์สำหรับเครื่องอื่น');
+              }}
+              className="inline-flex items-center gap-1.5 self-start rounded-lg bg-[#0F4C81] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#0C3D68] sm:self-auto whitespace-nowrap shrink-0"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>คัดลอกลิงก์เปิดเครื่องอื่น</span>
+            </button>
+          </div>
+        )}
       </section>
     );
   };
