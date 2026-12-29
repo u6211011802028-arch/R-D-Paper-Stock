@@ -97,42 +97,48 @@ export function savePurchaseFormSettings(settings: PurchaseFormSettings): boolea
 export async function processSignatureImageFile(
   file: File
 ): Promise<{ dataUrl: string } | { error: string }> {
-  if (!file.type.startsWith('image/')) {
+  const hasImageMime = file.type.startsWith('image/');
+  const hasImageExt = /\.(png|jpe?g|webp|gif|bmp|svg|heic|heif)$/i.test(file.name);
+  if (!hasImageMime && !hasImageExt) {
     return { error: 'กรุณาเลือกไฟล์รูปภาพ (PNG, JPG หรือ WebP)' };
   }
 
-  const rawDataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error('read_failed'));
-    reader.readAsDataURL(file);
-  }).catch(() => '');
+  try {
+    const rawDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(new Error('read_failed'));
+      reader.readAsDataURL(file);
+    });
 
-  if (!rawDataUrl) {
-    return { error: 'ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองอีกครั้ง' };
+    if (!rawDataUrl) {
+      return { error: 'ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาลองอีกครั้ง' };
+    }
+
+    const img = await loadImageElement(rawDataUrl);
+    if (!img) {
+      return { error: 'ไฟล์รูปภาพไม่รองรับหรือไม่สมบูรณ์ กรุณาลองไฟล์ PNG หรือ JPG' };
+    }
+
+    const maxW = 700;
+    const maxH = 280;
+    const scale = Math.min(1, maxW / img.width, maxH / img.height);
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { error: 'เบราว์เซอร์ไม่รองรับการประมวลผลรูปภาพ' };
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    return { dataUrl: canvas.toDataURL('image/png') };
+  } catch {
+    return { error: 'ไม่สามารถประมวลผลรูปภาพได้ กรุณาลองไฟล์อื่น' };
   }
-
-  const img = await loadImageElement(rawDataUrl);
-  if (!img) {
-    return { error: 'ไฟล์รูปภาพไม่สมบูรณ์ กรุณาลองไฟล์อื่น' };
-  }
-
-  const maxW = 700;
-  const maxH = 280;
-  const scale = Math.min(1, maxW / img.width, maxH / img.height);
-  const w = Math.max(1, Math.round(img.width * scale));
-  const h = Math.max(1, Math.round(img.height * scale));
-
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return { error: 'เบราว์เซอร์ไม่รองรับการประมวลผลรูปภาพ' };
-
-  ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(img, 0, 0, w, h);
-
-  return { dataUrl: canvas.toDataURL('image/png') };
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement | null> {
@@ -970,6 +976,27 @@ function addInteractiveImageField(
     JS: PDFString.of('event.target.buttonImportIcon();'),
   });
 
+  const tooltip = PDFString.of('Click to attach signature image (PNG / JPG)');
+
+  // Create a clean transparent Form XObject as normal appearance (/AP /N)
+  // so every desktop PDF viewer (Acrobat / Foxit) keeps full click hit-testing
+  // without rendering pdf-lib's default gray pushbutton box.
+  const bboxArr = PDFArray.withContext(ctx);
+  bboxArr.push(PDFNumber.of(0));
+  bboxArr.push(PDFNumber.of(0));
+  bboxArr.push(PDFNumber.of(pdfRect.width));
+  bboxArr.push(PDFNumber.of(pdfRect.height));
+
+  const transparentApStream = ctx.flateStream('', {
+    Type: PDFName.of('XObject'),
+    Subtype: PDFName.of('Form'),
+    FormType: PDFNumber.of(1),
+    BBox: bboxArr,
+    Resources: ctx.obj({}),
+  });
+  const transparentApRef = ctx.register(transparentApStream);
+  const apDict = ctx.obj({ N: transparentApRef });
+
   // Match the original PDF's Acrobat Image Field dictionary:
   // /FT /Btn, /Ff 65536 (Pushbutton), /F 4 (Print), /H /P (Push highlight), /MK << /TP 1 /IF ... >>
   fieldDict.set(PDFName.of('Ff'), PDFNumber.of(65536));
@@ -977,14 +1004,12 @@ function addInteractiveImageField(
   fieldDict.set(PDFName.of('H'), PDFName.of('P'));
   fieldDict.set(PDFName.of('MK'), mkDict);
   fieldDict.set(PDFName.of('BS'), ctx.obj({ W: PDFNumber.of(0) }));
-  fieldDict.set(PDFName.of('A'), jsAction);
-  fieldDict.set(
-    PDFName.of('TU'),
-    PDFString.of('Click to attach signature image (PNG / JPG)')
-  );
+  fieldDict.set(PDFName.of('TU'), tooltip);
+  fieldDict.delete(PDFName.of('A'));
   fieldDict.delete(PDFName.of('AP'));
 
-  // Ensure every widget annotation also carries the exact transparent borderless config
+  // Attach /A (Activate) strictly on the Widget annotation per ISO 32000-1 Table 188
+  // so Acrobat/Foxit fire buttonImportIcon() once per click.
   for (const widget of button.acroField.getWidgets()) {
     const wDict = widget.dict;
     wDict.set(PDFName.of('F'), PDFNumber.of(4));
@@ -992,8 +1017,8 @@ function addInteractiveImageField(
     wDict.set(PDFName.of('MK'), mkDict);
     wDict.set(PDFName.of('BS'), ctx.obj({ W: PDFNumber.of(0) }));
     wDict.set(PDFName.of('A'), jsAction);
-    // Remove pdf-lib's default gray pushbutton appearance so the dotted line & baked image remain clean
-    wDict.delete(PDFName.of('AP'));
+    wDict.set(PDFName.of('TU'), tooltip);
+    wDict.set(PDFName.of('AP'), apDict);
   }
 }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Image as ImageIcon, Loader2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { getTodayIsoDate } from '../data/initialData';
 import { CatalogItem, MonthlyEntryRow } from '../types/stock';
@@ -51,8 +51,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   const [rowOverrides, setRowOverrides] = useState<Record<string, RowOverride>>({});
   const [customRows, setCustomRows] = useState<PurchaseFormRow[]>([]);
   const [removedIds, setRemovedIds] = useState<Set<string>>(() => new Set());
-  const requesterSigInputRef = useRef<HTMLInputElement | null>(null);
-  const approverSigInputRef = useRef<HTMLInputElement | null>(null);
+  const [sigError, setSigError] = useState<string>('');
 
   // Sync dates and clear transient overrides when opening modal for a specific month
   useEffect(() => {
@@ -63,6 +62,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     setRowOverrides({});
     setCustomRows([]);
     setRemovedIds(new Set());
+    setSigError('');
   }, [open, asOfDate, monthKey]);
 
   useEffect(() => {
@@ -254,18 +254,26 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const res = await processSignatureImageFile(file);
-    if ('error' in res) {
-      onNotify(res.error, 'error');
-      return;
+    setSigError('');
+    try {
+      const res = await processSignatureImageFile(file);
+      if ('error' in res) {
+        setSigError(res.error);
+        onNotify(res.error, 'error');
+        return;
+      }
+      setSettings((prev) => ({ ...prev, [target]: res.dataUrl }));
+      onNotify(
+        target === 'requesterSignature'
+          ? 'แนบรูปลายเซ็นผู้ร้องขอแล้ว'
+          : 'แนบรูปลายเซ็นผู้อนุมัติแล้ว',
+        'success'
+      );
+    } catch {
+      const msg = 'ไม่สามารถแนบรูปลายเซ็นได้ กรุณาลองไฟล์ PNG หรือ JPG';
+      setSigError(msg);
+      onNotify(msg, 'error');
     }
-    setSettings((prev) => ({ ...prev, [target]: res.dataUrl }));
-    onNotify(
-      target === 'requesterSignature'
-        ? 'แนบรูปลายเซ็นผู้ร้องขอแล้ว'
-        : 'แนบรูปลายเซ็นผู้อนุมัติแล้ว',
-      'success'
-    );
   };
 
   return (
@@ -624,19 +632,20 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                   <span>ลบพื้นหลังขาว</span>
                 </label>
               </div>
+              <p className="text-[11px] leading-snug text-slate-500">
+                แนบรูปลายเซ็นที่นี่ก่อนกดดาวน์โหลด PDF จะแสดงในไฟล์ทันทีทุกเครื่อง (การกดแนบรูปในตัวไฟล์ PDF ใช้ได้เฉพาะ Acrobat / Foxit บนคอมพิวเตอร์)
+              </p>
+              {sigError && (
+                <p className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                  {sigError}
+                </p>
+              )}
 
               {/* Requester Signature */}
               <div className="space-y-1.5">
                 <span className="block text-[11px] font-medium text-slate-600">
                   ลายเซ็นผู้ร้องขอ
                 </span>
-                <input
-                  ref={requesterSigInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => handleSignatureUpload('requesterSignature', e)}
-                  className="hidden"
-                />
                 {settings.requesterSignature ? (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
                     <img
@@ -645,13 +654,15 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                       className="h-9 max-w-[160px] object-contain"
                     />
                     <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => requesterSigInputRef.current?.click()}
-                        className="rounded-md px-2 py-1 text-[11px] font-medium text-[#0F4C81] hover:bg-[#EFF5FB]"
-                      >
-                        เปลี่ยน
-                      </button>
+                      <label className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium text-[#0F4C81] hover:bg-[#EFF5FB]">
+                        <span>เปลี่ยน</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleSignatureUpload('requesterSignature', e)}
+                          className="sr-only"
+                        />
+                      </label>
                       <button
                         type="button"
                         aria-label="ลบลายเซ็นผู้ร้องขอ"
@@ -665,14 +676,16 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => requesterSigInputRef.current?.click()}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:border-[#0F4C81] hover:text-[#0F4C81]"
-                  >
+                  <label className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:border-[#0F4C81] hover:text-[#0F4C81]">
                     <Upload className="h-3.5 w-3.5" />
                     <span>แนบรูปลายเซ็นผู้ร้องขอ</span>
-                  </button>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleSignatureUpload('requesterSignature', e)}
+                      className="sr-only"
+                    />
+                  </label>
                 )}
               </div>
 
@@ -681,13 +694,6 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                 <span className="block text-[11px] font-medium text-slate-600">
                   ลายเซ็นผู้อนุมัติ
                 </span>
-                <input
-                  ref={approverSigInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => handleSignatureUpload('approverSignature', e)}
-                  className="hidden"
-                />
                 {settings.approverSignature ? (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
                     <img
@@ -696,13 +702,15 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                       className="h-9 max-w-[160px] object-contain"
                     />
                     <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => approverSigInputRef.current?.click()}
-                        className="rounded-md px-2 py-1 text-[11px] font-medium text-[#0F4C81] hover:bg-[#EFF5FB]"
-                      >
-                        เปลี่ยน
-                      </button>
+                      <label className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium text-[#0F4C81] hover:bg-[#EFF5FB]">
+                        <span>เปลี่ยน</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleSignatureUpload('approverSignature', e)}
+                          className="sr-only"
+                        />
+                      </label>
                       <button
                         type="button"
                         aria-label="ลบลายเซ็นผู้อนุมัติ"
@@ -716,14 +724,16 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => approverSigInputRef.current?.click()}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:border-[#0F4C81] hover:text-[#0F4C81]"
-                  >
+                  <label className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:border-[#0F4C81] hover:text-[#0F4C81]">
                     <Upload className="h-3.5 w-3.5" />
                     <span>แนบรูปลายเซ็นผู้อนุมัติ</span>
-                  </button>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleSignatureUpload('approverSignature', e)}
+                      className="sr-only"
+                    />
+                  </label>
                 )}
               </div>
             </div>
